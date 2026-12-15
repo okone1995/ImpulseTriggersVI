@@ -116,13 +116,26 @@ void on_script_tick() {
 }
 
 void output_loop() {
-    const int hz = g_config.output_hz > 0 ? g_config.output_hz : 80;
-    const auto period = std::chrono::milliseconds(1000 / hz);
     auto last_acquire = std::chrono::steady_clock::time_point{};
     std::uint64_t last_test_log = 0;
     std::string detail;
+    bool passthrough = false;
 
     while (!g_stopping.load()) {
+        const auto period = std::chrono::milliseconds(1000 / std::clamp(g_config.output_hz, 20, 240));
+
+        const bool want_passthrough =
+            g_config.mix_mode == it_config::MixMode::Off && !g_config.test_mode;
+        if (want_passthrough != passthrough) {
+            passthrough = want_passthrough;
+            it_sdl::set_passthrough(passthrough);
+            if (passthrough) it_gameinput::send(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        if (passthrough) {
+            std::this_thread::sleep_for(period);
+            continue;
+        }
+
         if (!it_gameinput::ready()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_acquire > std::chrono::seconds(2)) {
@@ -175,6 +188,18 @@ void output_loop() {
                               " lt=" + std::to_string(lt) +
                               " rt=" + std::to_string(rt));
             }
+        } else if (g_config.mix_mode == it_config::MixMode::Native) {
+            const auto grip = it_sdl::grip();
+            const auto game_trig = it_sdl::game_triggers();
+            low = grip.low;
+            high = grip.high;
+            lt = game_trig.lt;
+            rt = game_trig.rt;
+        } else if (g_config.mix_mode == it_config::MixMode::Replace) {
+            low = 0.0f;
+            high = 0.0f;
+            lt = g_motor_lt.load();
+            rt = g_motor_rt.load();
         } else {
             const auto grip = it_sdl::grip();
             const auto game_trig = it_sdl::game_triggers();
@@ -192,6 +217,7 @@ void output_loop() {
         std::this_thread::sleep_for(period);
     }
 
+    it_sdl::set_passthrough(true);
     it_gameinput::send(0.0f, 0.0f, 0.0f, 0.0f);
     it_gameinput::close();
 }

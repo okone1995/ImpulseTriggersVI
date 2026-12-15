@@ -1,8 +1,10 @@
 #include "config.hpp"
 
 #include <windows.h>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
+#include <string.h>
 
 namespace it_config {
 namespace {
@@ -22,6 +24,15 @@ int geti(const std::wstring& path, const wchar_t* section, const wchar_t* key, i
     wchar_t* end = nullptr;
     const long v = std::wcstol(buf, &end, 10);
     return end && *end == L'\0' ? static_cast<int>(v) : def;
+}
+
+MixMode get_mix_mode(const std::wstring& path) {
+    wchar_t buf[32]{};
+    GetPrivateProfileStringW(L"output", L"mix_mode", L"overlay", buf, 32, path.c_str());
+    if (_wcsicmp(buf, L"native") == 0) return MixMode::Native;
+    if (_wcsicmp(buf, L"replace") == 0) return MixMode::Replace;
+    if (_wcsicmp(buf, L"off") == 0) return MixMode::Off;
+    return MixMode::Overlay;
 }
 
 void write_defaults(const std::wstring& path) {
@@ -61,6 +72,7 @@ void write_defaults(const std::wstring& path) {
          "max_trigger=1.0\n"
          "\n"
          "[output]\n"
+         "mix_mode=overlay\n"
          "output_hz=80\n"
          "log_hz=1\n";
 }
@@ -97,6 +109,7 @@ Config load(const std::wstring& path) {
 
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);
+    c.mix_mode = get_mix_mode(path);
     return c;
 }
 } // namespace it_config

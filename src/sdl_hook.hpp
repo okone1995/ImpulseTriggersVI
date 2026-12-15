@@ -24,6 +24,7 @@ struct Stats {
 bool install(std::string& detail);
 void uninstall();
 bool hooked();
+void set_passthrough(bool enabled);
 Grip grip();
 Triggers game_triggers();
 Stats stats();

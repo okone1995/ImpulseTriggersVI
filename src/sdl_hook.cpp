@@ -23,6 +23,7 @@ std::atomic<std::uint16_t> g_game_lt{0};
 std::atomic<std::uint16_t> g_game_rt{0};
 std::atomic<std::uint64_t> g_game_until{0};
 std::atomic<bool> g_hooked{false};
+std::atomic<bool> g_passthrough{false};
 std::atomic<std::uint64_t> g_rumble_calls{0};
 std::atomic<std::uint16_t> g_last_low{0};
 std::atomic<std::uint16_t> g_last_high{0};
@@ -35,7 +36,7 @@ float scale(std::uint16_t v) {
 }
 
 bool __cdecl rumble_hook(void* gamepad, std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
-    if (!it_gameinput::ready()) {
+    if (g_passthrough.load(std::memory_order_relaxed) || !it_gameinput::ready()) {
         return g_original_rumble ? g_original_rumble(gamepad, low, high, duration) : false;
     }
     g_low.store(low, std::memory_order_relaxed);
@@ -53,7 +54,7 @@ bool __cdecl rumble_hook(void* gamepad, std::uint16_t low, std::uint16_t high, s
 }
 
 bool __cdecl triggers_hook(void* gamepad, std::uint16_t lt, std::uint16_t rt, std::uint32_t duration) {
-    if (!it_gameinput::ready()) {
+    if (g_passthrough.load(std::memory_order_relaxed) || !it_gameinput::ready()) {
         return g_original_triggers ? g_original_triggers(gamepad, lt, rt, duration) : false;
     }
     g_game_lt.store(lt, std::memory_order_relaxed);
@@ -137,6 +138,10 @@ void uninstall() {
 
 bool hooked() {
     return g_hooked.load();
+}
+
+void set_passthrough(bool enabled) {
+    g_passthrough.store(enabled, std::memory_order_relaxed);
 }
 
 Grip grip() {

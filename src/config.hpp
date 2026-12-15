@@ -3,6 +3,13 @@
 #include <string>
 
 namespace it_config {
+enum class MixMode {
+    Overlay = 0, // original rumble + generated haptics (default)
+    Native = 1,  // original rumble only
+    Replace = 2, // generated haptics only
+    Off = 3,     // leave SDL/XInput rumble untouched
+};
+
 struct Config {
     bool enabled = true;
     bool test_mode = false;
@@ -34,6 +41,7 @@ struct Config {
     float max_trigger = 1.0f;
 
     // Output
+    MixMode mix_mode = MixMode::Overlay;
     int output_hz = 80;
     int log_hz = 1;
 };
