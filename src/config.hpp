@@ -8,6 +8,14 @@ struct Config {
     bool test_mode = false;
     float master_gain = 1.0f;
 
+    // Raw trigger shaping. Deadzone and saturation are in 0..1; gamma 1 = linear.
+    float brake_deadzone = 0.0f;
+    float brake_saturation = 1.0f;
+    float brake_gamma = 1.0f;
+    float throttle_deadzone = 0.0f;
+    float throttle_saturation = 1.0f;
+    float throttle_gamma = 1.0f;
+
     // Left trigger / braking
     float brake_gain = 0.14f;
     float abs_freq_hz = 15.0f;

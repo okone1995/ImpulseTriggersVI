@@ -36,6 +36,9 @@ void write_defaults(const std::wstring& path) {
          "master_gain=1.0\n"
          "\n"
          "[left_trigger]\n"
+         "brake_deadzone=0.0\n"
+         "brake_saturation=1.0\n"
+         "brake_gamma=1.0\n"
          "brake_gain=0.14\n"
          "abs_freq_hz=15\n"
          "abs_min_brake=0.55\n"
@@ -44,6 +47,9 @@ void write_defaults(const std::wstring& path) {
          "abs_min_slip_deg=6.0\n"
          "\n"
          "[right_trigger]\n"
+         "throttle_deadzone=0.0\n"
+         "throttle_saturation=1.0\n"
+         "throttle_gamma=1.0\n"
          "launch_min_throttle=0.75\n"
          "launch_gain=0.45\n"
          "launch_min_speed=1.0\n"
@@ -74,6 +80,9 @@ Config load(const std::wstring& path) {
     c.master_gain = getf(path, L"general", L"master_gain", c.master_gain);
 
     c.brake_gain = getf(path, L"left_trigger", L"brake_gain", c.brake_gain);
+    c.brake_deadzone = getf(path, L"left_trigger", L"brake_deadzone", c.brake_deadzone);
+    c.brake_saturation = getf(path, L"left_trigger", L"brake_saturation", c.brake_saturation);
+    c.brake_gamma = getf(path, L"left_trigger", L"brake_gamma", c.brake_gamma);
     c.abs_freq_hz = getf(path, L"left_trigger", L"abs_freq_hz", c.abs_freq_hz);
     c.abs_min_brake = getf(path, L"left_trigger", L"abs_min_brake", c.abs_min_brake);
     c.abs_gain = getf(path, L"left_trigger", L"abs_gain", c.abs_gain);
@@ -81,6 +90,9 @@ Config load(const std::wstring& path) {
     c.abs_min_slip_deg = getf(path, L"left_trigger", L"abs_min_slip_deg", c.abs_min_slip_deg);
 
     c.launch_min_throttle = getf(path, L"right_trigger", L"launch_min_throttle", c.launch_min_throttle);
+    c.throttle_deadzone = getf(path, L"right_trigger", L"throttle_deadzone", c.throttle_deadzone);
+    c.throttle_saturation = getf(path, L"right_trigger", L"throttle_saturation", c.throttle_saturation);
+    c.throttle_gamma = getf(path, L"right_trigger", L"throttle_gamma", c.throttle_gamma);
     c.launch_gain = getf(path, L"right_trigger", L"launch_gain", c.launch_gain);
     c.launch_min_speed = getf(path, L"right_trigger", L"launch_min_speed", c.launch_min_speed);
     c.launch_max_speed = getf(path, L"right_trigger", L"launch_max_speed", c.launch_max_speed);

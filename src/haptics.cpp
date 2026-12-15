@@ -59,6 +59,17 @@ float shape(float v, const it_config::Config& c) {
 float approach(float current, float target, float alpha) {
     return current + (target - current) * alpha;
 }
+
+// Map raw trigger travel through deadzone, saturation and gamma. Defaults
+// (0, 1, 1) leave the value unchanged.
+float shape_input(float v, float deadzone, float saturation, float gamma) {
+    if (!std::isfinite(v)) return 0.0f;
+    const float dz = std::isfinite(deadzone) ? std::clamp(deadzone, 0.0f, 0.95f) : 0.0f;
+    const float sat = std::isfinite(saturation) ? std::clamp(saturation, dz + 0.01f, 1.0f) : 1.0f;
+    const float g = std::isfinite(gamma) ? std::clamp(gamma, 0.1f, 4.0f) : 1.0f;
+    const float t = std::clamp((v - dz) / (sat - dz), 0.0f, 1.0f);
+    return std::pow(t, g);
+}
 } // namespace
 
 void reset() {
@@ -117,14 +128,16 @@ Motors update(const Sample& s, const it_config::Config& c) {
                     c.landing_gain * std::clamp(std::fabs(g_prev_vertical) / 15.0f, 0.2f, 1.0f));
     }
 
+    const float throttle = shape_input(s.throttle, c.throttle_deadzone,
+                                       c.throttle_saturation, c.throttle_gamma);
+    const float brake = shape_input(s.brake, c.brake_deadzone,
+                                    c.brake_saturation, c.brake_gamma);
+
     const int gear = gear_for_speed(speed);
-    if (gear > g_prev_gear && s.throttle > 0.25f) {
-        start_pulse(g_shift, s.now_ms, 120, c.shift_gain * s.throttle);
+    if (gear > g_prev_gear && throttle > 0.25f) {
+        start_pulse(g_shift, s.now_ms, 120, c.shift_gain * throttle);
     }
     g_prev_gear = gear;
-
-    const float throttle = std::clamp(s.throttle, 0.0f, 1.0f);
-    const float brake = std::clamp(s.brake, 0.0f, 1.0f);
 
     // Left trigger: light braking + frame-rate independent ABS pulsing.
     float lt = 0.0f;
