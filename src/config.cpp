@@ -1,6 +1,9 @@
 #include "config.hpp"
 
 #include <windows.h>
+#include <algorithm>
+#include <climits>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 
@@ -21,7 +24,50 @@ int geti(const std::wstring& path, const wchar_t* section, const wchar_t* key, i
     if (!buf[0]) return def;
     wchar_t* end = nullptr;
     const long v = std::wcstol(buf, &end, 10);
-    return end && *end == L'\0' ? static_cast<int>(v) : def;
+    if (end == buf || *end != L'\0' || v < INT_MIN || v > INT_MAX) return def;
+    return static_cast<int>(v);
+}
+
+float clampf(float v, float lo, float hi, float def) {
+    if (!std::isfinite(v)) return def;
+    return std::clamp(v, lo, hi);
+}
+
+int clampi(int v, int lo, int hi) {
+    return std::clamp(v, lo, hi);
+}
+
+// Keep values inside the ranges the haptics engine and GameInput expect.
+// A bad edit should degrade to the default, not produce a NaN motor value.
+void sanitize(Config& c) {
+    c.master_gain = clampf(c.master_gain, 0.0f, 2.0f, 1.0f);
+
+    c.brake_gain = clampf(c.brake_gain, 0.0f, 1.0f, 0.14f);
+    c.abs_freq_hz = clampf(c.abs_freq_hz, 1.0f, 200.0f, 15.0f);
+    c.abs_min_brake = clampf(c.abs_min_brake, 0.0f, 1.0f, 0.55f);
+    c.abs_gain = clampf(c.abs_gain, 0.0f, 1.0f, 0.25f);
+    c.abs_min_decel = clampf(c.abs_min_decel, 0.0f, 60.0f, 3.0f);
+    c.abs_min_slip_deg = clampf(c.abs_min_slip_deg, 0.0f, 90.0f, 6.0f);
+
+    c.launch_min_throttle = clampf(c.launch_min_throttle, 0.0f, 1.0f, 0.75f);
+    c.launch_gain = clampf(c.launch_gain, 0.0f, 1.0f, 0.45f);
+    c.launch_min_speed = clampf(c.launch_min_speed, 0.0f, 100.0f, 1.0f);
+    c.launch_max_speed = clampf(c.launch_max_speed, 0.0f, 100.0f, 22.0f);
+    if (c.launch_max_speed < c.launch_min_speed) c.launch_max_speed = c.launch_min_speed;
+
+    c.drift_min_angle = clampf(c.drift_min_angle, 0.0f, 90.0f, 8.0f);
+    c.drift_gain = clampf(c.drift_gain, 0.0f, 1.0f, 0.55f);
+    c.drift_min_speed = clampf(c.drift_min_speed, 0.0f, 100.0f, 4.0f);
+    c.shift_gain = clampf(c.shift_gain, 0.0f, 1.0f, 0.28f);
+
+    c.damage_gain = clampf(c.damage_gain, 0.0f, 1.0f, 0.22f);
+    c.impact_gain = clampf(c.impact_gain, 0.0f, 1.0f, 0.60f);
+    c.landing_gain = clampf(c.landing_gain, 0.0f, 1.0f, 0.55f);
+    c.motor_floor = clampf(c.motor_floor, 0.0f, 1.0f, 0.08f);
+    c.max_trigger = clampf(c.max_trigger, 0.0f, 1.0f, 1.0f);
+
+    c.output_hz = clampi(c.output_hz, 20, 240);
+    c.log_hz = clampi(c.log_hz, 0, 60);
 }
 
 void write_defaults(const std::wstring& path) {
@@ -29,7 +75,7 @@ void write_defaults(const std::wstring& path) {
     std::ofstream f(std::filesystem::path(path), std::ios::out | std::ios::trunc);
     if (!f) return;
     f << "; ImpulseTriggersVI - Xbox impulse trigger haptics for GTA VI / larp\n"
-         "; Values are read at game start. Left trigger = braking, right trigger = traction.\n"
+         "; Values are reloaded while the game is running. Left trigger = braking, right trigger = traction.\n"
          "[general]\n"
          "enabled=1\n"
          "test_mode=0\n"
@@ -97,6 +143,7 @@ Config load(const std::wstring& path) {
 
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);
+    sanitize(c);
     return c;
 }
 } // namespace it_config

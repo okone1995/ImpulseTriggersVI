@@ -21,7 +21,10 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
+#include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 
 using native_invoker::Entity;
@@ -31,10 +34,42 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_stopping{false};
 std::atomic<float> g_motor_lt{0.0f};
 std::atomic<float> g_motor_rt{0.0f};
+std::mutex g_config_mutex;
 it_config::Config g_config;
 std::wstring g_directory;
+std::wstring g_config_path;
+std::filesystem::file_time_type g_config_mtime{};
 std::uint64_t g_last_log_ms = 0;
 std::uint64_t g_last_hid_log_ms = 0;
+
+it_config::Config config_snapshot() {
+    std::lock_guard lock(g_config_mutex);
+    return g_config;
+}
+
+void store_config(const it_config::Config& config) {
+    std::lock_guard lock(g_config_mutex);
+    g_config = config;
+}
+
+std::string config_summary(const it_config::Config& config) {
+    char line[192]{};
+    std::snprintf(line, sizeof(line),
+                  "enabled=%d master=%.2f test_mode=%d abs=%.1fHz output=%dHz",
+                  config.enabled ? 1 : 0, config.master_gain, config.test_mode ? 1 : 0,
+                  config.abs_freq_hz, config.output_hz);
+    return line;
+}
+
+void poll_config() {
+    std::error_code ec;
+    const auto mtime = std::filesystem::last_write_time(g_config_path, ec);
+    if (ec || mtime == g_config_mtime) return;
+    g_config_mtime = mtime;
+    const auto config = it_config::load(g_config_path);
+    store_config(config);
+    it_log::write("config reloaded: " + config_summary(config));
+}
 
 std::wstring module_directory() {
     wchar_t path[MAX_PATH]{};
@@ -45,7 +80,8 @@ std::wstring module_directory() {
 }
 
 void on_script_tick() {
-    if (!g_config.enabled) {
+    const auto config = config_snapshot();
+    if (!config.enabled) {
         g_motor_lt.store(0.0f);
         g_motor_rt.store(0.0f);
         return;
@@ -81,7 +117,7 @@ void on_script_tick() {
         }
     }
 
-    const auto motors = it_haptics::update(sample, g_config);
+    const auto motors = it_haptics::update(sample, config);
     g_motor_lt.store(motors.lt);
     g_motor_rt.store(motors.rt);
 
@@ -116,13 +152,14 @@ void on_script_tick() {
 }
 
 void output_loop() {
-    const int hz = g_config.output_hz > 0 ? g_config.output_hz : 80;
-    const auto period = std::chrono::milliseconds(1000 / hz);
     auto last_acquire = std::chrono::steady_clock::time_point{};
     std::uint64_t last_test_log = 0;
     std::string detail;
 
     while (!g_stopping.load()) {
+        const auto config = config_snapshot();
+        const auto period = std::chrono::milliseconds(1000 / std::clamp(config.output_hz, 20, 240));
+
         if (!it_gameinput::ready()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_acquire > std::chrono::seconds(2)) {
@@ -148,7 +185,7 @@ void output_loop() {
         float low = 0.0f;
         float high = 0.0f;
 
-        if (g_config.test_mode) {
+        if (config.test_mode) {
             const std::uint64_t phase = GetTickCount64() % 12000;
             if (phase < 2000) {
                 lt = 1.0f;
@@ -198,14 +235,14 @@ void output_loop() {
 
 void mod_thread() {
     g_directory = module_directory();
+    g_config_path = g_directory + L"\\ImpulseTriggersVI.ini";
     it_log::init(g_directory + L"\\ImpulseTriggersVI.log");
     it_log::write("ImpulseTriggersVI starting");
-    g_config = it_config::load(g_directory + L"\\ImpulseTriggersVI.ini");
-    it_log::write("config: enabled=" + std::to_string(g_config.enabled ? 1 : 0) +
-                  " master=" + std::to_string(g_config.master_gain) +
-                  " test_mode=" + std::to_string(g_config.test_mode ? 1 : 0) +
-                  " abs=" + std::to_string(g_config.abs_freq_hz) + "Hz" +
-                  " output=" + std::to_string(g_config.output_hz) + "Hz");
+    const auto initial_config = it_config::load(g_config_path);
+    store_config(initial_config);
+    std::error_code mtime_ec;
+    g_config_mtime = std::filesystem::last_write_time(g_config_path, mtime_ec);
+    it_log::write("config: " + config_summary(initial_config));
 
     native_invoker::set_tick(on_script_tick);
 
@@ -253,12 +290,14 @@ void mod_thread() {
         }
 
         if (native_ready && gameinput_ready && sdl_installed) break;
+        poll_config();
         std::this_thread::sleep_for(std::chrono::seconds(2));
     }
 
     if (!native_ready || !gameinput_ready || !sdl_installed) {
         it_log::write("mod stays passive (native/gameinput/SDL not all ready); native rumble is untouched");
         while (!g_stopping.load()) {
+            poll_config();
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
         return;
@@ -266,6 +305,7 @@ void mod_thread() {
 
     std::thread output(output_loop);
     while (!g_stopping.load()) {
+        poll_config();
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     it_log::write("ImpulseTriggersVI stopping");
