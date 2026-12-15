@@ -13,6 +13,7 @@
 #include "native_ids.hpp"
 #include "native_invoker.hpp"
 #include "sdl_hook.hpp"
+#include "wheel_telemetry.hpp"
 #include "xinput_input.hpp"
 
 #include <windows.h>
@@ -35,6 +36,7 @@ it_config::Config g_config;
 std::wstring g_directory;
 std::uint64_t g_last_log_ms = 0;
 std::uint64_t g_last_hid_log_ms = 0;
+std::uint64_t g_last_wheel_log_ms = 0;
 
 std::wstring module_directory() {
     wchar_t path[MAX_PATH]{};
@@ -111,6 +113,35 @@ void on_script_tick() {
                           weapon, has ? 1 : 0,
                           static_cast<unsigned long long>(sd.rumble_calls), sd.last_low, sd.last_high);
             it_log::write(line);
+        }
+    }
+
+    if (sample.valid && it_wheel::ready() && it_wheel::has_wheel_support() &&
+        sample.now_ms - g_last_wheel_log_ms >= 1000) {
+        g_last_wheel_log_ms = sample.now_ms;
+        const auto snap = it_wheel::sample();
+        if (snap.paused) {
+            it_log::write("WHEEL paused");
+        } else if (snap.vehicle_valid && snap.has_wheels) {
+            std::string line = "WHEEL n=" + std::to_string(snap.wheel_count) +
+                               " veh=" + std::to_string(snap.vehicle_handle);
+            for (int i = 0; i < snap.wheel_count; ++i) {
+                const auto& w = snap.wheels[i];
+                char buf[256]{};
+                std::snprintf(buf, sizeof(buf),
+                              " w%d(driven=%d contact=%u omega=%.1f radius=%.3f rolling=%.1f "
+                              "long=%.1f lat=%.1f longSlip=%.3f latSlip=%.3f travel=%.3f "
+                              "err=%.3f consistent=%d driveSlip=%.2f brakeSlip=%.2f)",
+                              i, w.driven ? 1 : 0, w.contact_count, w.omega_rad_s, w.radius_m,
+                              w.rolling_mps, w.longitudinal_mps, w.lateral_mps,
+                              w.native_long_slip, w.native_lat_slip, w.travel_slip,
+                              w.consistency_error, w.consistent ? 1 : 0,
+                              w.drive_slip01, w.brake_slip01);
+                line += buf;
+            }
+            it_log::write(line);
+        } else {
+            it_log::write("WHEEL invalid: " + it_wheel::last_error());
         }
     }
 }
@@ -210,6 +241,7 @@ void mod_thread() {
     native_invoker::set_tick(on_script_tick);
 
     bool native_ready = false;
+    bool wheel_initialized = false;
     bool gameinput_ready = false;
     bool sdl_installed = false;
     std::string sdl_detail;
@@ -231,6 +263,15 @@ void mod_thread() {
                     }
                 }
             }
+        }
+
+        if (native_ready && !wheel_initialized) {
+            std::string detail;
+            const bool ok = it_wheel::initialize(native_invoker::game_image_base(), detail);
+            it_log::write("WHEEL init: " + detail +
+                          " (ok=" + std::to_string(ok ? 1 : 0) +
+                          " wheel_support=" + std::to_string(it_wheel::has_wheel_support() ? 1 : 0) + ")");
+            wheel_initialized = true;
         }
 
         if (!gameinput_ready) {
