@@ -33,6 +33,22 @@ struct Config {
     float motor_floor = 0.08f;
     float max_trigger = 1.0f;
 
+    // Wheel-slip source (slip_source = "body" | "wheel")
+    std::string slip_source = "wheel";
+    float wheel_drive_gain = 0.55f;
+    float wheel_lateral_gain = 0.35f;
+    float wheel_abs_gain = 0.35f;
+    float wheel_drive_onset = 0.10f;
+    float wheel_drive_full = 0.85f;
+    float wheel_brake_onset = 0.08f;
+    float wheel_brake_full = 0.55f;
+    float wheel_lateral_onset = 0.25f;
+    float wheel_lateral_full = 0.75f;
+    float wheel_rt_attack_s = 0.16f;
+    float wheel_rt_release_s = 0.26f;
+    float wheel_lt_attack_s = 0.06f;
+    float wheel_lt_release_s = 0.12f;
+
     // Output
     int output_hz = 80;
     int log_hz = 1;

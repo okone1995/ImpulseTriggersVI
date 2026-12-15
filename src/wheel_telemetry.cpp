@@ -4,7 +4,7 @@
 
 #include "wheel_telemetry.hpp"
 
-#include "process_memory.hpp"
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -31,9 +31,12 @@ std::uintptr_t g_vehicle_arrays = 0;
 std::string g_error;
 
 bool read_block(std::uintptr_t address, void* dst, std::size_t size, std::string& err) {
-    const auto bytes = std::span<char>(static_cast<char*>(dst), size);
-    if (const char* e = process_memory::read(address, bytes)) {
-        err = e;
+    // ReadProcessMemory fails cleanly on a bad address; it also avoids the
+    // per-read VirtualQuery pair that made 30 Hz sampling stall the script thread.
+    SIZE_T copied = 0;
+    if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address),
+                           dst, size, &copied) || copied != size) {
+        err = "memory read failed";
         return false;
     }
     return true;
@@ -166,6 +169,10 @@ struct VehicleInfo {
     float velocity[3]{};
     float speed = 0.0f;
 };
+
+VehicleInfo g_cached_vehicle;
+std::uint64_t g_cached_vehicle_ms = 0;
+bool g_cached_vehicle_valid = false;
 
 bool descriptor(std::uint32_t handle, std::uintptr_t& out, std::uint32_t& width, std::string& err) {
     const std::uintptr_t address = g_descriptors + ((handle >> 17) & 31u) * 0x238u;
@@ -480,6 +487,8 @@ bool initialize(std::uintptr_t image_base, std::string& detail) {
     g_wheel_support = false;
     g_descriptors = g_flags_global = g_pause_flag = 0;
     g_vehicle_width = g_vehicle_mapping = g_vehicle_arrays = 0;
+    g_cached_vehicle_valid = false;
+    g_cached_vehicle_ms = 0;
     g_error.clear();
     if (!g_base) {
         detail = "game image base is unavailable";
@@ -576,26 +585,41 @@ VehicleMemSnapshot sample() noexcept {
         return snapshot;
     }
 
-    VehicleInfo vehicle;
-    bool vehicle_found = false;
-    if (!current_vehicle(vehicle, vehicle_found, err)) {
-        g_error = "vehicle resolve: " + err;
-        return snapshot;
-    }
-    if (!vehicle_found) {
-        g_error = "no player vehicle";
-        return snapshot;
-    }
-
     WheelSample wheels_out[kMaxWheels]{};
     int wheel_count = 0;
-    if (!wheels(vehicle, wheels_out, wheel_count, err)) {
-        g_error = "wheel read: " + err;
-        return snapshot;
+    const auto now = GetTickCount64();
+    bool resolved = false;
+    if (g_cached_vehicle_valid && now - g_cached_vehicle_ms < 1000) {
+        if (wheels(g_cached_vehicle, wheels_out, wheel_count, err)) {
+            resolved = true;
+        } else {
+            g_cached_vehicle_valid = false;
+        }
+    }
+    if (!resolved) {
+        VehicleInfo vehicle;
+        bool vehicle_found = false;
+        if (!current_vehicle(vehicle, vehicle_found, err)) {
+            g_error = "vehicle resolve: " + err;
+            return snapshot;
+        }
+        if (!vehicle_found) {
+            g_error = "no player vehicle";
+            g_cached_vehicle_valid = false;
+            return snapshot;
+        }
+        g_cached_vehicle = vehicle;
+        g_cached_vehicle_ms = GetTickCount64();
+        g_cached_vehicle_valid = true;
+        if (!wheels(g_cached_vehicle, wheels_out, wheel_count, err)) {
+            g_cached_vehicle_valid = false;
+            g_error = "wheel read: " + err;
+            return snapshot;
+        }
     }
 
     snapshot.vehicle_valid = true;
-    snapshot.vehicle_handle = vehicle.handle;
+    snapshot.vehicle_handle = g_cached_vehicle.handle;
     snapshot.has_wheels = true;
     snapshot.wheel_count = wheel_count;
     for (int i = 0; i < wheel_count; ++i) snapshot.wheels[i] = wheels_out[i];

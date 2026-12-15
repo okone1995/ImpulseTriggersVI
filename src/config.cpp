@@ -24,12 +24,21 @@ int geti(const std::wstring& path, const wchar_t* section, const wchar_t* key, i
     return end && *end == L'\0' ? static_cast<int>(v) : def;
 }
 
+std::string getstr(const std::wstring& path, const wchar_t* section, const wchar_t* key, const char* def) {
+    wchar_t buf[64]{};
+    GetPrivateProfileStringW(section, key, L"", buf, 64, path.c_str());
+    if (!buf[0]) return def;
+    char out[64]{};
+    WideCharToMultiByte(CP_UTF8, 0, buf, -1, out, sizeof(out), nullptr, nullptr);
+    return out;
+}
+
 void write_defaults(const std::wstring& path) {
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) return;
     std::ofstream f(std::filesystem::path(path), std::ios::out | std::ios::trunc);
     if (!f) return;
     f << "; ImpulseTriggersVI - Xbox impulse trigger haptics for GTA VI / larp\n"
-         "; Values are read at game start. Left trigger = braking, right trigger = traction.\n"
+         "; Most values reload automatically when the file changes; output_hz needs a restart.\n"
          "[general]\n"
          "enabled=1\n"
          "test_mode=0\n"
@@ -59,6 +68,22 @@ void write_defaults(const std::wstring& path) {
          "landing_gain=0.55\n"
          "motor_floor=0.08\n"
          "max_trigger=1.0\n"
+         "\n"
+         "[wheel]\n"
+         "slip_source=wheel\n"
+         "drive_gain=0.55\n"
+         "lateral_gain=0.35\n"
+         "abs_gain=0.35\n"
+         "drive_onset=0.10\n"
+         "drive_full=0.85\n"
+         "brake_onset=0.08\n"
+         "brake_full=0.55\n"
+         "lateral_onset=0.25\n"
+         "lateral_full=0.75\n"
+         "rt_attack_s=0.16\n"
+         "rt_release_s=0.26\n"
+         "lt_attack_s=0.06\n"
+         "lt_release_s=0.12\n"
          "\n"
          "[output]\n"
          "output_hz=80\n"
@@ -94,6 +119,21 @@ Config load(const std::wstring& path) {
     c.landing_gain = getf(path, L"shared", L"landing_gain", c.landing_gain);
     c.motor_floor = getf(path, L"shared", L"motor_floor", c.motor_floor);
     c.max_trigger = getf(path, L"shared", L"max_trigger", c.max_trigger);
+
+    c.slip_source = getstr(path, L"wheel", L"slip_source", c.slip_source.c_str());
+    c.wheel_drive_gain = getf(path, L"wheel", L"drive_gain", c.wheel_drive_gain);
+    c.wheel_lateral_gain = getf(path, L"wheel", L"lateral_gain", c.wheel_lateral_gain);
+    c.wheel_abs_gain = getf(path, L"wheel", L"abs_gain", c.wheel_abs_gain);
+    c.wheel_drive_onset = getf(path, L"wheel", L"drive_onset", c.wheel_drive_onset);
+    c.wheel_drive_full = getf(path, L"wheel", L"drive_full", c.wheel_drive_full);
+    c.wheel_brake_onset = getf(path, L"wheel", L"brake_onset", c.wheel_brake_onset);
+    c.wheel_brake_full = getf(path, L"wheel", L"brake_full", c.wheel_brake_full);
+    c.wheel_lateral_onset = getf(path, L"wheel", L"lateral_onset", c.wheel_lateral_onset);
+    c.wheel_lateral_full = getf(path, L"wheel", L"lateral_full", c.wheel_lateral_full);
+    c.wheel_rt_attack_s = getf(path, L"wheel", L"rt_attack_s", c.wheel_rt_attack_s);
+    c.wheel_rt_release_s = getf(path, L"wheel", L"rt_release_s", c.wheel_rt_release_s);
+    c.wheel_lt_attack_s = getf(path, L"wheel", L"lt_attack_s", c.wheel_lt_attack_s);
+    c.wheel_lt_release_s = getf(path, L"wheel", L"lt_release_s", c.wheel_lt_release_s);
 
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);

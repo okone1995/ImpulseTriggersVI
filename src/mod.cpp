@@ -20,8 +20,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <thread>
 
@@ -32,11 +34,41 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_stopping{false};
 std::atomic<float> g_motor_lt{0.0f};
 std::atomic<float> g_motor_rt{0.0f};
+std::mutex g_config_mutex;
 it_config::Config g_config;
 std::wstring g_directory;
+std::wstring g_config_path;
+FILETIME g_config_ft{};
+bool g_config_ft_valid = false;
+std::atomic<bool> g_test_mode{false};
 std::uint64_t g_last_log_ms = 0;
 std::uint64_t g_last_hid_log_ms = 0;
-std::uint64_t g_last_wheel_log_ms = 0;
+std::mutex g_wheel_mutex;
+it_haptics::WheelFeedback g_published_wheel;
+std::uint64_t g_published_wheel_ms = 0;
+
+it_config::Config config_snapshot() {
+    std::lock_guard lock(g_config_mutex);
+    return g_config;
+}
+
+bool reload_config_if_changed() {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(g_config_path.c_str(), GetFileExInfoStandard, &data)) return false;
+    {
+        std::lock_guard lock(g_config_mutex);
+        if (g_config_ft_valid && CompareFileTime(&data.ftLastWriteTime, &g_config_ft) == 0) return false;
+    }
+    auto loaded = it_config::load(g_config_path);
+    {
+        std::lock_guard lock(g_config_mutex);
+        g_config = loaded;
+        g_config_ft = data.ftLastWriteTime;
+        g_config_ft_valid = true;
+    }
+    g_test_mode.store(loaded.test_mode);
+    return true;
+}
 
 std::wstring module_directory() {
     wchar_t path[MAX_PATH]{};
@@ -47,7 +79,8 @@ std::wstring module_directory() {
 }
 
 void on_script_tick() {
-    if (!g_config.enabled) {
+    const auto cfg = config_snapshot();
+    if (!cfg.enabled) {
         g_motor_lt.store(0.0f);
         g_motor_rt.store(0.0f);
         return;
@@ -83,7 +116,18 @@ void on_script_tick() {
         }
     }
 
-    const auto motors = it_haptics::update(sample, g_config);
+    if (sample.valid) {
+        std::lock_guard lock(g_wheel_mutex);
+        if (g_published_wheel_ms && sample.now_ms - g_published_wheel_ms <= 150) {
+            sample.wheel = g_published_wheel;
+        } else {
+            sample.wheel = {};
+        }
+    } else {
+        sample.wheel = {};
+    }
+
+    const auto motors = it_haptics::update(sample, cfg);
     g_motor_lt.store(motors.lt);
     g_motor_rt.store(motors.rt);
 
@@ -91,17 +135,21 @@ void on_script_tick() {
         g_last_log_ms = sample.now_ms;
         const auto sd = it_sdl::stats();
         if (sample.valid) {
-            char line[640]{};
+            char line[1024]{};
             std::snprintf(line, sizeof(line),
                           "VEH speed=%.2f air=%d health=%.2f throttle=%.2f brake=%.2f "
                           "localVel=(%.2f,%.2f,%.2f) motors=(%.2f,%.2f) "
-                          "sdl_calls=%llu lastGrip=(%u,%u) trig_calls=%llu lastTrig=(%u,%u)",
+                          "sdl_calls=%llu lastGrip=(%u,%u) trig_calls=%llu lastTrig=(%u,%u) "
+                          "wheel=(v=%d spin=%d lock=%d d=%.2f b=%.2f lat=%.2f)",
                           sample.speed, sample.airborne ? 1 : 0, sample.engine_health,
                           sample.throttle, sample.brake,
                           sample.local_x, sample.local_y, sample.local_z,
                           motors.lt, motors.rt,
                           static_cast<unsigned long long>(sd.rumble_calls), sd.last_low, sd.last_high,
-                          static_cast<unsigned long long>(sd.trigger_calls), sd.last_lt, sd.last_rt);
+                          static_cast<unsigned long long>(sd.trigger_calls), sd.last_lt, sd.last_rt,
+                          sample.wheel.valid ? 1 : 0, sample.wheel.wheelspin ? 1 : 0,
+                          sample.wheel.lockup ? 1 : 0, sample.wheel.drive_slip01,
+                          sample.wheel.brake_slip01, sample.wheel.lateral_slip);
             it_log::write(line);
         } else {
             std::uint32_t weapon = 0;
@@ -115,39 +163,118 @@ void on_script_tick() {
             it_log::write(line);
         }
     }
+}
 
-    if (sample.valid && it_wheel::ready() && it_wheel::has_wheel_support() &&
-        sample.now_ms - g_last_wheel_log_ms >= 1000) {
-        g_last_wheel_log_ms = sample.now_ms;
-        const auto snap = it_wheel::sample();
-        if (snap.paused) {
-            it_log::write("WHEEL paused");
-        } else if (snap.vehicle_valid && snap.has_wheels) {
-            std::string line = "WHEEL n=" + std::to_string(snap.wheel_count) +
-                               " veh=" + std::to_string(snap.vehicle_handle);
+void wheel_loop() {
+    it_wheel::SlipDetector detector;
+    std::uint64_t last_log = 0;
+    std::uint64_t last_invalid_log = 0;
+    while (!g_stopping.load()) {
+        if (!it_wheel::ready() || !it_wheel::has_wheel_support()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            continue;
+        }
+        const auto t0 = std::chrono::steady_clock::now();
+        auto snap = it_wheel::sample();
+        const auto sample_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                   std::chrono::steady_clock::now() - t0)
+                                   .count();
+        const auto now_ms = GetTickCount64();
+
+        it_haptics::WheelFeedback fb;
+        if (snap.vehicle_valid && snap.has_wheels) {
+            std::uint8_t lt = 0, rt = 0;
+            std::uint32_t slot = 0;
+            float throttle = 0.0f, brake = 0.0f;
+            if (it_xinput::read(lt, rt, slot)) {
+                brake = static_cast<float>(lt) / 255.0f;
+                throttle = static_cast<float>(rt) / 255.0f;
+            }
+            detector.update(snap.vehicle_handle, static_cast<float>(now_ms) / 1000.0f,
+                            snap.wheels, snap.wheel_count, throttle, brake);
+            fb.valid = true;
+            float drive_sum = 0.0f;
+            int drive_count = 0;
+            float brake_max = 0.0f;
+            float lat_sum = 0.0f;
+            int lat_count = 0;
             for (int i = 0; i < snap.wheel_count; ++i) {
                 const auto& w = snap.wheels[i];
-                char buf[256]{};
-                std::snprintf(buf, sizeof(buf),
-                              " w%d(driven=%d contact=%u omega=%.1f radius=%.3f rolling=%.1f "
-                              "long=%.1f lat=%.1f longSlip=%.3f latSlip=%.3f travel=%.3f "
-                              "err=%.3f consistent=%d driveSlip=%.2f brakeSlip=%.2f)",
-                              i, w.driven ? 1 : 0, w.contact_count, w.omega_rad_s, w.radius_m,
-                              w.rolling_mps, w.longitudinal_mps, w.lateral_mps,
-                              w.native_long_slip, w.native_lat_slip, w.travel_slip,
-                              w.consistency_error, w.consistent ? 1 : 0,
-                              w.drive_slip01, w.brake_slip01);
-                line += buf;
+                if (w.contact_count == 0 || !w.consistent) continue;
+                if (w.event == it_wheel::WheelEvent::Wheelspin) fb.wheelspin = true;
+                if (w.event == it_wheel::WheelEvent::BrakingSlip ||
+                    w.event == it_wheel::WheelEvent::LockUp) {
+                    fb.lockup = fb.lockup || w.event == it_wheel::WheelEvent::LockUp;
+                    brake_max = std::max(brake_max, w.brake_slip01);
+                }
+                if (w.driven) {
+                    drive_sum += w.drive_slip01;
+                    ++drive_count;
+                    lat_sum += std::fabs(w.native_lat_slip);
+                    ++lat_count;
+                }
             }
-            it_log::write(line);
+            fb.drive_slip01 = fb.wheelspin && drive_count > 0 ? drive_sum / drive_count : 0.0f;
+            fb.brake_slip01 = brake_max;
+            fb.lateral_slip = lat_count > 0 ? lat_sum / lat_count : 0.0f;
         } else {
-            it_log::write("WHEEL invalid: " + it_wheel::last_error());
+            detector.reset();
         }
+
+        {
+            std::lock_guard lock(g_wheel_mutex);
+            g_published_wheel = fb;
+            g_published_wheel_ms = now_ms;
+        }
+
+        if (now_ms - last_log >= 1000) {
+            last_log = now_ms;
+            if (snap.paused) {
+                if (now_ms - last_invalid_log >= 5000) {
+                    last_invalid_log = now_ms;
+                    it_log::write("WHEEL paused");
+                }
+            } else if (snap.vehicle_valid && snap.has_wheels) {
+                std::string line = "WHEEL n=" + std::to_string(snap.wheel_count) +
+                                   " veh=" + std::to_string(snap.vehicle_handle) +
+                                   " sample_us=" + std::to_string(sample_us) +
+                                   " fb=(spin=" + std::to_string(fb.wheelspin ? 1 : 0) +
+                                   " lock=" + std::to_string(fb.lockup ? 1 : 0) +
+                                   " d=" + std::to_string(fb.drive_slip01) +
+                                   " b=" + std::to_string(fb.brake_slip01) + ")";
+                for (int i = 0; i < snap.wheel_count; ++i) {
+                    const auto& w = snap.wheels[i];
+                    char buf[256]{};
+                    std::snprintf(buf, sizeof(buf),
+                                  " w%d(driven=%d contact=%u omega=%.1f radius=%.3f rolling=%.1f "
+                                  "long=%.1f lat=%.1f longSlip=%.3f latSlip=%.3f travel=%.3f "
+                                  "err=%.3f consistent=%d driveSlip=%.2f brakeSlip=%.2f ev=%s)",
+                                  i, w.driven ? 1 : 0, w.contact_count, w.omega_rad_s, w.radius_m,
+                                  w.rolling_mps, w.longitudinal_mps, w.lateral_mps,
+                                  w.native_long_slip, w.native_lat_slip, w.travel_slip,
+                                  w.consistency_error, w.consistent ? 1 : 0,
+                                  w.drive_slip01, w.brake_slip01, it_wheel::event_name(w.event));
+                    line += buf;
+                }
+                it_log::write(line);
+            } else {
+                const auto& err = it_wheel::last_error();
+                if (err != "no player vehicle" && now_ms - last_invalid_log >= 5000) {
+                    last_invalid_log = now_ms;
+                    it_log::write("WHEEL invalid: " + err);
+                }
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
     }
+    std::lock_guard lock(g_wheel_mutex);
+    g_published_wheel = {};
+    g_published_wheel_ms = 0;
 }
 
 void output_loop() {
-    const int hz = g_config.output_hz > 0 ? g_config.output_hz : 80;
+    const auto startup_cfg = config_snapshot();
+    const int hz = startup_cfg.output_hz > 0 ? startup_cfg.output_hz : 80;
     const auto period = std::chrono::milliseconds(1000 / hz);
     auto last_acquire = std::chrono::steady_clock::time_point{};
     std::uint64_t last_test_log = 0;
@@ -179,7 +306,7 @@ void output_loop() {
         float low = 0.0f;
         float high = 0.0f;
 
-        if (g_config.test_mode) {
+        if (g_test_mode.load()) {
             const std::uint64_t phase = GetTickCount64() % 12000;
             if (phase < 2000) {
                 lt = 1.0f;
@@ -231,10 +358,20 @@ void mod_thread() {
     g_directory = module_directory();
     it_log::init(g_directory + L"\\ImpulseTriggersVI.log");
     it_log::write("ImpulseTriggersVI starting");
-    g_config = it_config::load(g_directory + L"\\ImpulseTriggersVI.ini");
+    g_config_path = g_directory + L"\\ImpulseTriggersVI.ini";
+    g_config = it_config::load(g_config_path);
+    g_test_mode.store(g_config.test_mode);
+    {
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (GetFileAttributesExW(g_config_path.c_str(), GetFileExInfoStandard, &data)) {
+            g_config_ft = data.ftLastWriteTime;
+            g_config_ft_valid = true;
+        }
+    }
     it_log::write("config: enabled=" + std::to_string(g_config.enabled ? 1 : 0) +
                   " master=" + std::to_string(g_config.master_gain) +
                   " test_mode=" + std::to_string(g_config.test_mode ? 1 : 0) +
+                  " slip_source=" + g_config.slip_source +
                   " abs=" + std::to_string(g_config.abs_freq_hz) + "Hz" +
                   " output=" + std::to_string(g_config.output_hz) + "Hz");
 
@@ -305,12 +442,20 @@ void mod_thread() {
         return;
     }
 
+    std::thread wheel(wheel_loop);
     std::thread output(output_loop);
     while (!g_stopping.load()) {
+        if (reload_config_if_changed()) {
+            const auto cfg = config_snapshot();
+            it_log::write("config reloaded: slip_source=" + cfg.slip_source +
+                          " test_mode=" + std::to_string(cfg.test_mode ? 1 : 0) +
+                          " master=" + std::to_string(cfg.master_gain));
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
     }
     it_log::write("ImpulseTriggersVI stopping");
     output.join();
+    wheel.join();
     it_sdl::uninstall();
 }
 } // namespace

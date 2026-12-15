@@ -26,6 +26,7 @@ This mod does not replace the game's vibration. It keeps the original grip rumbl
 | 中文 | English |
 |---|---|
 | **整体手感：类似 Forza 的脉冲扳机震动——刹车、牵引力、漂移、换挡、撞击分别驱动左右扳机** | **Overall feel: Forza-style impulse-trigger haptics — independent brake, traction, drift, shift and impact feedback on the triggers** |
+| **真实车轮滑移：只读读取每个车轮的 omega/半径/纵向滑移；驱动轮 wheelspin 驱动右扳机，braking slip/lock-up 驱动左扳机** | **Real wheel slip: read-only per-wheel omega/radius/longitudinal slip; driven-wheel wheelspin drives RT, braking slip/lock-up drives LT** |
 | 左扳机：轻刹底震 + 15Hz 帧率无关 ABS 点刹 | Left trigger: light brake rumble + 15 Hz frame-rate-independent ABS pulsing |
 | 右扳机：起步牵引力、漂移滑移角、升挡脉冲、引擎损伤抖动 | Right trigger: launch traction loss, drift slip angle, upshift pulses, engine damage |
 | 撞击/落地：双扳机短脉冲 | Impacts/landings: short pulses on both triggers |
@@ -83,8 +84,11 @@ The mod only takes over when all three are ready; otherwise it stays passive and
 
 ## 配置 / Configuration
 
-`ImpulseTriggersVI.ini`，修改后需要重开游戏（当前版本未做热重载）。  
-Edit `ImpulseTriggersVI.ini` and restart the game (hot reload is not implemented yet).
+`ImpulseTriggersVI.ini`：保存后约 1 秒内自动热重载（`output_hz` 除外，需重启游戏）。  
+`ImpulseTriggersVI.ini`: changes hot-reload within about a second (`output_hz` excepted; restart the game for that one).
+
+默认 `slip_source=wheel`：使用真实车轮滑移；若车轮内存读取失败/构建不匹配，自动回退到 `body` 车身速度算法。  
+Default `slip_source=wheel`: use real wheel slip; if the wheel memory read fails or the build does not match, it falls back to the `body` vehicle-speed algorithm automatically.
 
 ```ini
 [general]
@@ -117,6 +121,22 @@ landing_gain=0.55
 motor_floor=0.08
 max_trigger=1.0
 
+[wheel]
+slip_source=wheel
+drive_gain=0.55
+lateral_gain=0.35
+abs_gain=0.35
+drive_onset=0.10
+drive_full=0.85
+brake_onset=0.08
+brake_full=0.55
+lateral_onset=0.25
+lateral_full=0.75
+rt_attack_s=0.16
+rt_release_s=0.26
+lt_attack_s=0.06
+lt_release_s=0.12
+
 [output]
 output_hz=80
 log_hz=1
@@ -141,12 +161,18 @@ Set `test_mode=1` for a 12-second cycle:
 ## 工作原理 / How it works
 
 ```
-UpdateAll hook (native invoker)
+UpdateAll hook (native invoker, script thread)
   -> PLAYER_PED_ID / GET_VEHICLE_PED_IS_IN
   -> GET_ENTITY_SPEED / GET_ENTITY_SPEED_VECTOR
   -> IS_ENTITY_IN_AIR / GET_VEHICLE_ENGINE_HEALTH
   -> XInput LT/RT raw trigger values
   -> haptics engine -> LT/RT motor values
+
+wheel worker thread @30Hz (read-only)
+  -> resolve player vehicle (cached for 1s)
+  -> per-wheel omega / radius / longitudinal & lateral slip
+  -> consistency checks + SlipDetector confirmation
+  -> publish wheelspin / braking-slip / lock-up feedback
 
 SDL_RumbleGamepad hook
   -> capture larp's original grip rumble (low/high)
@@ -158,6 +184,10 @@ output thread @80Hz
 
 - Native 调用在游戏脚本线程（`UpdateAll` Hook）上执行。  
   Native calls run on the game's script thread (`UpdateAll` hook).
+- 车轮内存读取在独立 worker 线程，只读 `ReadProcessMemory`，不阻塞脚本/渲染线程；实测单次采样约 7–14 微秒。  
+  Wheel memory reads run on a dedicated worker thread using read-only `ReadProcessMemory`; the script/render threads are not blocked. A sample typically takes about 7–14 microseconds.
+- `slip_source=wheel` 读取失败时自动回退到 `body`；`body` 不使用车轮内存。  
+  If `slip_source=wheel` reads fail, it falls back to `body`; `body` does not read wheel memory.
 - GameInput 不可用时，`SDL_RumbleGamepad` Hook 会把调用放回原函数，原版震动不受影响。  
   If GameInput is unavailable, the `SDL_RumbleGamepad` hook calls the original function; native rumble is unaffected.
 - 车辆油门/刹车读取的是**手柄物理 LT/RT**；纯键盘驾驶暂时不会触发扳机震动。  
@@ -182,6 +212,8 @@ build_mod.bat
   MinHook (BSD-2-Clause), bundled in `third_party/minhook/`
 - native invoker 改编自 gta6master（MIT），见 `THIRD_PARTY_NOTICES.md`  
   native invoker adapted from gta6master (MIT), see `THIRD_PARTY_NOTICES.md`
+- 车轮内存布局/滑移分类逻辑改编自 DriveLab（MIT），见 `THIRD_PARTY_NOTICES.md`  
+  wheel memory layout / slip classification adapted from DriveLab (MIT), see `THIRD_PARTY_NOTICES.md`
 
 ---
 
@@ -201,6 +233,8 @@ build_mod.bat
   No trigger rumble but grips work: check `enabled=1` and `test_mode=0`.
 - 想确认四个马达：临时设 `test_mode=1`。  
   To verify all four motors: set `test_mode=1` temporarily.
+- 想确认车轮滑移：看日志 `WHEEL init: vehicle and wheel signatures matched` 和 `WHEEL ... sample_us=... fb=(spin/lock/d/b)`；若 wheel 不可用会自动回退 `body`。  
+  To verify wheel slip: look for `WHEEL init: vehicle and wheel signatures matched` and `WHEEL ... sample_us=... fb=(spin/lock/d/b)`; if wheel telemetry is unavailable, it falls back to `body`.
 
 ---
 
@@ -208,10 +242,12 @@ build_mod.bat
 
 - 仅支持 **1.0.2.1**。mod 通过 PE 时间戳和 native handler 表签名识别这个构建；换版本后地址/签名会变，扫描找不到匹配镜像，mod 会自动保持被动（不 Hook、不写震动，原版震动正常），不会导致崩溃。支持新版本需要更新 native invoker 并重新测试。  
   Supports **1.0.2.1** only. The mod identifies this build by its PE timestamp and native-handler table signatures. On another build those addresses/signatures change, the scanner cannot find the supported image, and the mod stays passive (no hooks, no rumble writes; native rumble remains untouched). It does not crash. Supporting a new build requires updating the native invoker and re-testing.
+- 车轮内存读取强绑定 1.0.2.1 的 RVA/签名和 component 布局；校验失败时自动回退 `body` 车身速度算法，不会崩溃。  
+  Wheel memory reads are tied to the 1.0.2.1 RVAs/signatures and component layout; on validation failure the mod falls back to the `body` vehicle-speed algorithm instead of crashing.
+- 配置大部分支持热重载；`output_hz` 需要重启游戏。  
+  Most configuration values hot-reload; `output_hz` requires a game restart.
 - 目前没有游戏内 HUD；调试看 `ImpulseTriggersVI.log`。  
   No in-game HUD yet; use `ImpulseTriggersVI.log`.
-- 配置暂不支持热重载。  
-  Configuration hot reload is not implemented yet.
 
 ---
 

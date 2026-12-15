@@ -24,6 +24,8 @@ bool g_was_air = false;
 int g_prev_gear = 1;
 float g_abs_phase = 0.0f;
 float g_damage_phase = 0.0f;
+float g_wheel_rt = 0.0f;
+float g_wheel_lt = 0.0f;
 Pulse g_shift;
 Pulse g_impact;
 Pulse g_landing;
@@ -59,6 +61,32 @@ float shape(float v, const it_config::Config& c) {
 float approach(float current, float target, float alpha) {
     return current + (target - current) * alpha;
 }
+
+float smoothstep01(float t) {
+    t = std::clamp(t, 0.0f, 1.0f);
+    return t * t * (3.0f - 2.0f * t);
+}
+
+float normalize_slip(float value, float onset, float full) {
+    if (!std::isfinite(value)) return 0.0f;
+    const float span = std::max(full - onset, 0.0001f);
+    return std::clamp((value - onset) / span, 0.0f, 1.0f);
+}
+
+float speed_weight(float speed) {
+    constexpr float low = 5.0f;
+    constexpr float high = 25.0f;
+    constexpr float floor = 0.5f;
+    if (!std::isfinite(speed) || speed <= low) return 1.0f;
+    if (speed >= high) return floor;
+    const float t = (speed - low) / (high - low);
+    const float taper = t * t * (3.0f - 2.0f * t);
+    return 1.0f - (1.0f - floor) * taper;
+}
+
+float response_alpha(float dt, float tau) {
+    return 1.0f - std::exp(-dt / std::max(tau, 0.001f));
+}
 } // namespace
 
 void reset() {
@@ -72,6 +100,8 @@ void reset() {
     g_prev_gear = 1;
     g_abs_phase = 0.0f;
     g_damage_phase = 0.0f;
+    g_wheel_rt = 0.0f;
+    g_wheel_lt = 0.0f;
     g_shift = {};
     g_impact = {};
     g_landing = {};
@@ -131,26 +161,61 @@ Motors update(const Sample& s, const it_config::Config& c) {
     if (!s.airborne && brake > 0.18f && speed > 3.0f) {
         lt = c.brake_gain * brake;
     }
-    const bool abs_active = !s.airborne && brake > c.abs_min_brake && speed > 3.0f &&
-                            (g_a_long < -c.abs_min_decel || slip > c.abs_min_slip_deg);
-    if (abs_active) {
-        g_abs_phase += 2.0f * kPi * std::max(c.abs_freq_hz, 1.0f) * dt;
-        if (g_abs_phase > 2.0f * kPi) g_abs_phase -= 2.0f * kPi;
-        const float pulse = 0.5f + 0.5f * std::sin(g_abs_phase);
-        lt = std::max(lt, c.abs_gain * brake * pulse);
-    }
-
-    // Right trigger: launch slip, drift, upshift and engine damage.
     float rt = 0.0f;
-    if (!s.airborne && throttle > c.launch_min_throttle &&
-        speed >= c.launch_min_speed && speed < c.launch_max_speed && g_a_long > 1.0f) {
-        const float launch = c.launch_gain * throttle * std::clamp((g_a_long - 1.0f) / 5.0f, 0.0f, 1.0f);
-        rt = std::max(rt, launch);
-    }
-    if (!s.airborne && speed > c.drift_min_speed && slip > c.drift_min_angle) {
-        const float angle_t = std::clamp((slip - c.drift_min_angle) / std::max(35.0f - c.drift_min_angle, 1.0f), 0.0f, 1.0f);
-        const float speed_t = std::clamp(speed / 15.0f, 0.0f, 1.0f);
-        rt = std::max(rt, c.drift_gain * angle_t * speed_t);
+    const bool use_wheel = c.slip_source == "wheel" && s.wheel.valid;
+    if (use_wheel) {
+        // Left trigger: braking-slip severity from confirmed wheel events.
+        const float lt_target =
+            (!s.airborne && brake > 0.1f && speed > 3.0f)
+                ? smoothstep01(normalize_slip(s.wheel.brake_slip01, c.wheel_brake_onset, c.wheel_brake_full))
+                : 0.0f;
+        const float lt_tau = lt_target > g_wheel_lt ? c.wheel_lt_attack_s : c.wheel_lt_release_s;
+        g_wheel_lt += (lt_target - g_wheel_lt) * response_alpha(dt, lt_tau);
+        if (g_wheel_lt > 0.002f) {
+            g_abs_phase += 2.0f * kPi * std::max(c.abs_freq_hz, 1.0f) * dt;
+            if (g_abs_phase > 2.0f * kPi) g_abs_phase -= 2.0f * kPi;
+            const float pulse = 0.5f + 0.5f * std::sin(g_abs_phase);
+            lt = std::max(lt, c.wheel_abs_gain * g_wheel_lt * pulse);
+        }
+
+        // Right trigger: continuous driven-wheel spin + lateral slip.
+        float drive_target = 0.0f;
+        if (!s.airborne && throttle > 0.1f && s.wheel.wheelspin) {
+            const float n = normalize_slip(s.wheel.drive_slip01, c.wheel_drive_onset, c.wheel_drive_full);
+            const float shaped = 0.55f * n + 0.45f * smoothstep01(n);
+            drive_target = c.wheel_drive_gain * shaped * speed_weight(speed);
+        }
+        float lateral_target = 0.0f;
+        if (!s.airborne && speed > c.drift_min_speed) {
+            const float n = normalize_slip(s.wheel.lateral_slip, c.wheel_lateral_onset, c.wheel_lateral_full);
+            lateral_target = c.wheel_lateral_gain * smoothstep01(n) * std::clamp(speed / 15.0f, 0.0f, 1.0f);
+        }
+        const float rt_target = std::max(drive_target, lateral_target);
+        const float rt_tau = rt_target > g_wheel_rt ? c.wheel_rt_attack_s : c.wheel_rt_release_s;
+        g_wheel_rt += (rt_target - g_wheel_rt) * response_alpha(dt, rt_tau);
+        rt = std::max(rt, g_wheel_rt);
+    } else {
+        g_wheel_rt = 0.0f;
+        g_wheel_lt = 0.0f;
+        const bool abs_active = !s.airborne && brake > c.abs_min_brake && speed > 3.0f &&
+                                (g_a_long < -c.abs_min_decel || slip > c.abs_min_slip_deg);
+        if (abs_active) {
+            g_abs_phase += 2.0f * kPi * std::max(c.abs_freq_hz, 1.0f) * dt;
+            if (g_abs_phase > 2.0f * kPi) g_abs_phase -= 2.0f * kPi;
+            const float pulse = 0.5f + 0.5f * std::sin(g_abs_phase);
+            lt = std::max(lt, c.abs_gain * brake * pulse);
+        }
+        // Right trigger: launch slip, drift, upshift and engine damage.
+        if (!s.airborne && throttle > c.launch_min_throttle &&
+            speed >= c.launch_min_speed && speed < c.launch_max_speed && g_a_long > 1.0f) {
+            const float launch = c.launch_gain * throttle * std::clamp((g_a_long - 1.0f) / 5.0f, 0.0f, 1.0f);
+            rt = std::max(rt, launch);
+        }
+        if (!s.airborne && speed > c.drift_min_speed && slip > c.drift_min_angle) {
+            const float angle_t = std::clamp((slip - c.drift_min_angle) / std::max(35.0f - c.drift_min_angle, 1.0f), 0.0f, 1.0f);
+            const float speed_t = std::clamp(speed / 15.0f, 0.0f, 1.0f);
+            rt = std::max(rt, c.drift_gain * angle_t * speed_t);
+        }
     }
     if (s.engine_health < 0.4f && throttle > 0.1f) {
         g_damage_phase += 2.0f * kPi * 9.0f * dt;

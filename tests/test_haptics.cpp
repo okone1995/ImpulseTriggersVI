@@ -1,6 +1,7 @@
 // Offline tests for the haptics engine (no game required).
 #include "haptics.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -114,6 +115,55 @@ int main() {
         bad.valid = false;
         const auto m = it_haptics::update(bad, c);
         check(m.lt == 0.0f && m.rt == 0.0f, "invalid sample: no output");
+    }
+
+    // Wheel source: driven-wheel slip drives the right trigger.
+    {
+        it_config::Config wc;
+        wc.slip_source = "wheel";
+        it_haptics::reset();
+        auto s = sample(0, 7, 7, 0, 1, 0);
+        s.wheel.valid = true;
+        s.wheel.wheelspin = true;
+        s.wheel.drive_slip01 = 0.6f;
+        s.wheel.speed_mps = 7;
+        (void)it_haptics::update(s, wc);
+        it_haptics::Motors m;
+        for (int i = 1; i <= 30; ++i) {
+            s.now_ms = static_cast<std::uint64_t>(i * 16);
+            m = it_haptics::update(s, wc);
+        }
+        check(m.rt > 0.25f, "wheel: driven slip drives right trigger");
+    }
+
+    // Wheel source: braking slip drives left ABS pulse.
+    {
+        it_config::Config wc;
+        wc.slip_source = "wheel";
+        wc.brake_gain = 0.0f; // isolate wheel ABS from base brake
+        it_haptics::reset();
+        auto s = sample(0, 20, 20, 0, 0, 1);
+        s.wheel.valid = true;
+        s.wheel.brake_slip01 = 0.9f;
+        s.wheel.lockup = true;
+        (void)it_haptics::update(s, wc);
+        float max_lt = 0.0f;
+        for (int i = 1; i <= 12; ++i) {
+            s.now_ms = static_cast<std::uint64_t>(i * 16);
+            const auto m = it_haptics::update(s, wc);
+            max_lt = std::max(max_lt, m.lt);
+        }
+        check(max_lt > 0.15f, "wheel: braking slip drives left ABS");
+    }
+
+    // Wheel source falls back to body algorithm if wheel data is invalid.
+    {
+        it_config::Config wc;
+        wc.slip_source = "wheel";
+        it_haptics::reset();
+        (void)it_haptics::update(sample(0, 1, 1, 0, 1, 0), wc);
+        const auto m = it_haptics::update(sample(16, 6, 6, 0, 1, 0), wc);
+        check(m.rt > 0.35f, "wheel: fallback to body launch when wheel invalid");
     }
 
     std::printf("\n%s (%d failures)\n", failures ? "FAILED" : "PASSED", failures);
