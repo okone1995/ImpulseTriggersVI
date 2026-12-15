@@ -59,6 +59,8 @@ void write_defaults(const std::wstring& path) {
          "landing_gain=0.55\n"
          "motor_floor=0.08\n"
          "max_trigger=1.0\n"
+         "trigger_to_grip_gain=0.0\n"
+         "grip_to_trigger_gain=0.0\n"
          "\n"
          "[output]\n"
          "output_hz=80\n"
@@ -94,6 +96,8 @@ Config load(const std::wstring& path) {
     c.landing_gain = getf(path, L"shared", L"landing_gain", c.landing_gain);
     c.motor_floor = getf(path, L"shared", L"motor_floor", c.motor_floor);
     c.max_trigger = getf(path, L"shared", L"max_trigger", c.max_trigger);
+    c.trigger_to_grip_gain = getf(path, L"shared", L"trigger_to_grip_gain", c.trigger_to_grip_gain);
+    c.grip_to_trigger_gain = getf(path, L"shared", L"grip_to_trigger_gain", c.grip_to_trigger_gain);
 
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);

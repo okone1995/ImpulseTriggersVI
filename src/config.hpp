@@ -33,6 +33,10 @@ struct Config {
     float motor_floor = 0.08f;
     float max_trigger = 1.0f;
 
+    // Coupling between trigger haptics and grip rumble. 0 = independent.
+    float trigger_to_grip_gain = 0.0f;
+    float grip_to_trigger_gain = 0.0f;
+
     // Output
     int output_hz = 80;
     int log_hz = 1;

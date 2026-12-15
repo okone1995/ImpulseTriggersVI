@@ -31,6 +31,8 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_stopping{false};
 std::atomic<float> g_motor_lt{0.0f};
 std::atomic<float> g_motor_rt{0.0f};
+std::atomic<float> g_input_lt{0.0f};
+std::atomic<float> g_input_rt{0.0f};
 it_config::Config g_config;
 std::wstring g_directory;
 std::uint64_t g_last_log_ms = 0;
@@ -45,6 +47,9 @@ std::wstring module_directory() {
 }
 
 void on_script_tick() {
+    g_input_lt.store(0.0f);
+    g_input_rt.store(0.0f);
+
     if (!g_config.enabled) {
         g_motor_lt.store(0.0f);
         g_motor_rt.store(0.0f);
@@ -78,6 +83,8 @@ void on_script_tick() {
         if (it_xinput::read(lt, rt, slot)) {
             sample.brake = static_cast<float>(lt) / 255.0f;
             sample.throttle = static_cast<float>(rt) / 255.0f;
+            g_input_lt.store(sample.brake);
+            g_input_rt.store(sample.throttle);
         }
     }
 
@@ -182,6 +189,21 @@ void output_loop() {
             high = grip.high;
             lt = std::max(g_motor_lt.load(), game_trig.lt);
             rt = std::max(g_motor_rt.load(), game_trig.rt);
+
+            const float grip_level = std::max(low, high);
+            const float trigger_to_grip = std::clamp(g_config.trigger_to_grip_gain, 0.0f, 1.0f);
+            if (trigger_to_grip > 0.0f) {
+                const float add = trigger_to_grip * std::max(lt, rt);
+                low = std::max(low, add);
+                high = std::max(high, add);
+            }
+
+            const float grip_to_trigger = std::clamp(g_config.grip_to_trigger_gain, 0.0f, 1.0f);
+            if (grip_to_trigger > 0.0f && grip_level > 0.0f) {
+                const float add = grip_to_trigger * grip_level;
+                if (g_input_lt.load() > 0.05f) lt = std::max(lt, add);
+                if (g_input_rt.load() > 0.05f) rt = std::max(rt, add);
+            }
         }
 
         it_gameinput::send(
