@@ -138,9 +138,25 @@ lt_attack_s=0.06
 lt_release_s=0.12
 
 [output]
+mix_mode=overlay
 output_hz=80
 log_hz=1
 ```
+
+### 输出混合模式 / Output mix mode
+
+`[output]` 下的 `mix_mode` 支持热重载（`test_mode=1` 时诊断模式优先）：  
+`mix_mode` under `[output]` hot-reloads (`test_mode=1` takes precedence):
+
+| 值 / Value | 行为 / Behavior |
+|---|---|
+| `overlay`（默认 / default） | 原版握把 + 脚本扳机取 max，保留原版震动并叠加扳机反馈 / original grip plus scripted triggers, max-merged |
+| `native` | 只输出游戏原来的握把/扳机震动，脚本扳机不接管 / original game rumble only |
+| `replace` | 握把清零，只输出脚本计算的扳机震动 / scripted triggers only, grip cleared |
+| `off` | 放行 `SDL_RumbleGamepad` 到原函数并停止 GameInput 输出，等同于不接管震动 / bypass the mod and let SDL drive native rumble |
+
+切回其他模式时会重新接管并丢弃旧缓存值；退出/卸载时也会恢复 passthrough，避免 Hook 残留。  
+Switching back re-engages the hook and drops stale captured values; exit/unload also enables passthrough so the hook cannot remain in control.
 
 ### 诊断模式 / Diagnostic mode
 

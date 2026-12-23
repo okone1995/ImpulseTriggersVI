@@ -1,6 +1,7 @@
 #include "config.hpp"
 
 #include <windows.h>
+#include <cwchar>
 #include <filesystem>
 #include <fstream>
 
@@ -31,6 +32,15 @@ std::string getstr(const std::wstring& path, const wchar_t* section, const wchar
     char out[64]{};
     WideCharToMultiByte(CP_UTF8, 0, buf, -1, out, sizeof(out), nullptr, nullptr);
     return out;
+}
+
+MixMode get_mix_mode(const std::wstring& path) {
+    wchar_t buf[32]{};
+    GetPrivateProfileStringW(L"output", L"mix_mode", L"overlay", buf, 32, path.c_str());
+    if (_wcsicmp(buf, L"native") == 0) return MixMode::Native;
+    if (_wcsicmp(buf, L"replace") == 0) return MixMode::Replace;
+    if (_wcsicmp(buf, L"off") == 0) return MixMode::Off;
+    return MixMode::Overlay;
 }
 
 void write_defaults(const std::wstring& path) {
@@ -86,6 +96,7 @@ void write_defaults(const std::wstring& path) {
          "lt_release_s=0.12\n"
          "\n"
          "[output]\n"
+         "mix_mode=overlay\n"
          "output_hz=80\n"
          "log_hz=1\n";
 }
@@ -135,6 +146,7 @@ Config load(const std::wstring& path) {
     c.wheel_lt_attack_s = getf(path, L"wheel", L"lt_attack_s", c.wheel_lt_attack_s);
     c.wheel_lt_release_s = getf(path, L"wheel", L"lt_release_s", c.wheel_lt_release_s);
 
+    c.mix_mode = get_mix_mode(path);
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);
     return c;

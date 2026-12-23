@@ -34,6 +34,7 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_stopping{false};
 std::atomic<float> g_motor_lt{0.0f};
 std::atomic<float> g_motor_rt{0.0f};
+std::atomic<bool> g_game_paused{false};
 std::mutex g_config_mutex;
 it_config::Config g_config;
 std::wstring g_directory;
@@ -70,6 +71,16 @@ bool reload_config_if_changed() {
     return true;
 }
 
+const char* mix_mode_name(it_config::MixMode mode) {
+    switch (mode) {
+        case it_config::MixMode::Native: return "native";
+        case it_config::MixMode::Replace: return "replace";
+        case it_config::MixMode::Off: return "off";
+        case it_config::MixMode::Overlay:
+        default: return "overlay";
+    }
+}
+
 std::wstring module_directory() {
     wchar_t path[MAX_PATH]{};
     if (!GetModuleFileNameW(g_module, path, MAX_PATH)) return L".";
@@ -81,6 +92,16 @@ std::wstring module_directory() {
 void on_script_tick() {
     const auto cfg = config_snapshot();
     if (!cfg.enabled) {
+        g_motor_lt.store(0.0f);
+        g_motor_rt.store(0.0f);
+        return;
+    }
+
+    // The pause/map menu still ticks the script hook, and LT/RT are used to
+    // zoom the map. Do not treat those UI inputs as brake/throttle while the
+    // game is paused; the wheel worker publishes the pause flag.
+    if (g_game_paused.load(std::memory_order_relaxed)) {
+        it_haptics::reset();
         g_motor_lt.store(0.0f);
         g_motor_rt.store(0.0f);
         return;
@@ -176,6 +197,7 @@ void wheel_loop() {
         }
         const auto t0 = std::chrono::steady_clock::now();
         auto snap = it_wheel::sample();
+        g_game_paused.store(snap.paused, std::memory_order_relaxed);
         const auto sample_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now() - t0)
                                    .count();
@@ -279,8 +301,27 @@ void output_loop() {
     auto last_acquire = std::chrono::steady_clock::time_point{};
     std::uint64_t last_test_log = 0;
     std::string detail;
+    bool passthrough = false;
+    it_config::MixMode last_mode = startup_cfg.mix_mode;
 
     while (!g_stopping.load()) {
+        const auto cfg = config_snapshot();
+        if (cfg.mix_mode != last_mode) {
+            last_mode = cfg.mix_mode;
+            it_log::write(std::string("mix_mode: ") + mix_mode_name(cfg.mix_mode));
+        }
+        const bool want_passthrough =
+            cfg.mix_mode == it_config::MixMode::Off && !g_test_mode.load();
+        if (want_passthrough != passthrough) {
+            passthrough = want_passthrough;
+            it_sdl::set_passthrough(passthrough);
+            if (passthrough) it_gameinput::send(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+        if (passthrough) {
+            std::this_thread::sleep_for(period);
+            continue;
+        }
+
         if (!it_gameinput::ready()) {
             const auto now = std::chrono::steady_clock::now();
             if (now - last_acquire > std::chrono::seconds(2)) {
@@ -336,10 +377,27 @@ void output_loop() {
         } else {
             const auto grip = it_sdl::grip();
             const auto game_trig = it_sdl::game_triggers();
-            low = grip.low;
-            high = grip.high;
-            lt = std::max(g_motor_lt.load(), game_trig.lt);
-            rt = std::max(g_motor_rt.load(), game_trig.rt);
+            switch (cfg.mix_mode) {
+                case it_config::MixMode::Native:
+                    low = grip.low;
+                    high = grip.high;
+                    lt = game_trig.lt;
+                    rt = game_trig.rt;
+                    break;
+                case it_config::MixMode::Replace:
+                    low = 0.0f;
+                    high = 0.0f;
+                    lt = g_motor_lt.load();
+                    rt = g_motor_rt.load();
+                    break;
+                case it_config::MixMode::Overlay:
+                default:
+                    low = grip.low;
+                    high = grip.high;
+                    lt = std::max(g_motor_lt.load(), game_trig.lt);
+                    rt = std::max(g_motor_rt.load(), game_trig.rt);
+                    break;
+            }
         }
 
         it_gameinput::send(
@@ -350,6 +408,7 @@ void output_loop() {
         std::this_thread::sleep_for(period);
     }
 
+    it_sdl::set_passthrough(true);
     it_gameinput::send(0.0f, 0.0f, 0.0f, 0.0f);
     it_gameinput::close();
 }
@@ -371,6 +430,7 @@ void mod_thread() {
     it_log::write("config: enabled=" + std::to_string(g_config.enabled ? 1 : 0) +
                   " master=" + std::to_string(g_config.master_gain) +
                   " test_mode=" + std::to_string(g_config.test_mode ? 1 : 0) +
+                  " mix_mode=" + mix_mode_name(g_config.mix_mode) +
                   " slip_source=" + g_config.slip_source +
                   " abs=" + std::to_string(g_config.abs_freq_hz) + "Hz" +
                   " output=" + std::to_string(g_config.output_hz) + "Hz");
@@ -449,6 +509,7 @@ void mod_thread() {
             const auto cfg = config_snapshot();
             it_log::write("config reloaded: slip_source=" + cfg.slip_source +
                           " test_mode=" + std::to_string(cfg.test_mode ? 1 : 0) +
+                          " mix_mode=" + mix_mode_name(cfg.mix_mode) +
                           " master=" + std::to_string(cfg.master_gain));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(500));
