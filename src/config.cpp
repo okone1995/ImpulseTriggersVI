@@ -1,6 +1,10 @@
 #include "config.hpp"
 
 #include <windows.h>
+#include <algorithm>
+#include <cerrno>
+#include <climits>
+#include <cmath>
 #include <cwchar>
 #include <filesystem>
 #include <fstream>
@@ -21,8 +25,79 @@ int geti(const std::wstring& path, const wchar_t* section, const wchar_t* key, i
     GetPrivateProfileStringW(section, key, L"", buf, 64, path.c_str());
     if (!buf[0]) return def;
     wchar_t* end = nullptr;
+    errno = 0;
     const long v = std::wcstol(buf, &end, 10);
-    return end && *end == L'\0' ? static_cast<int>(v) : def;
+    if (end == buf || *end != L'\0' || errno == ERANGE || v < INT_MIN || v > INT_MAX) return def;
+    return static_cast<int>(v);
+}
+
+float clampf(float v, float lo, float hi, float def) {
+    if (!std::isfinite(v)) return def;
+    return std::clamp(v, lo, hi);
+}
+
+int clampi(int v, int lo, int hi) {
+    return std::clamp(v, lo, hi);
+}
+
+// Keep values inside the ranges the haptics engine and GameInput expect.
+// A bad edit should degrade to the default, not produce a NaN motor value.
+void sanitize(Config& c) {
+    c.master_gain = clampf(c.master_gain, 0.0f, 2.0f, 1.0f);
+
+    c.brake_gain = clampf(c.brake_gain, 0.0f, 1.0f, 0.14f);
+    c.abs_freq_hz = clampf(c.abs_freq_hz, 1.0f, 200.0f, 15.0f);
+    c.abs_min_brake = clampf(c.abs_min_brake, 0.0f, 1.0f, 0.55f);
+    c.abs_gain = clampf(c.abs_gain, 0.0f, 1.0f, 0.25f);
+    c.abs_min_decel = clampf(c.abs_min_decel, 0.0f, 60.0f, 3.0f);
+    c.abs_min_slip_deg = clampf(c.abs_min_slip_deg, 0.0f, 90.0f, 6.0f);
+
+    c.launch_min_throttle = clampf(c.launch_min_throttle, 0.0f, 1.0f, 0.75f);
+    c.launch_gain = clampf(c.launch_gain, 0.0f, 1.0f, 0.45f);
+    c.launch_min_speed = clampf(c.launch_min_speed, 0.0f, 100.0f, 1.0f);
+    c.launch_max_speed = clampf(c.launch_max_speed, 0.0f, 100.0f, 22.0f);
+    if (c.launch_max_speed < c.launch_min_speed) c.launch_max_speed = c.launch_min_speed;
+
+    c.drift_min_angle = clampf(c.drift_min_angle, 0.0f, 90.0f, 8.0f);
+    c.drift_gain = clampf(c.drift_gain, 0.0f, 1.0f, 0.55f);
+    c.drift_min_speed = clampf(c.drift_min_speed, 0.0f, 100.0f, 4.0f);
+    c.shift_gain = clampf(c.shift_gain, 0.0f, 1.0f, 0.28f);
+
+    c.damage_gain = clampf(c.damage_gain, 0.0f, 1.0f, 0.22f);
+    c.impact_gain = clampf(c.impact_gain, 0.0f, 1.0f, 0.60f);
+    c.landing_gain = clampf(c.landing_gain, 0.0f, 1.0f, 0.55f);
+    c.motor_floor = clampf(c.motor_floor, 0.0f, 1.0f, 0.08f);
+    c.max_trigger = clampf(c.max_trigger, 0.0f, 1.0f, 1.0f);
+    c.trigger_to_grip_gain = clampf(c.trigger_to_grip_gain, 0.0f, 1.0f, 0.0f);
+    c.grip_to_trigger_gain = clampf(c.grip_to_trigger_gain, 0.0f, 1.0f, 0.0f);
+
+    c.wheel_drive_gain = clampf(c.wheel_drive_gain, 0.0f, 1.0f, 0.55f);
+    c.wheel_lateral_gain = clampf(c.wheel_lateral_gain, 0.0f, 1.0f, 0.35f);
+    c.wheel_abs_gain = clampf(c.wheel_abs_gain, 0.0f, 1.0f, 0.35f);
+    c.wheel_drive_onset = clampf(c.wheel_drive_onset, 0.0f, 10.0f, 0.10f);
+    c.wheel_drive_full = clampf(c.wheel_drive_full, 0.0f, 10.0f, 0.85f);
+    if (c.wheel_drive_full < c.wheel_drive_onset + 0.01f) {
+        c.wheel_drive_full = c.wheel_drive_onset + 0.01f;
+    }
+    c.wheel_brake_onset = clampf(c.wheel_brake_onset, 0.0f, 10.0f, 0.08f);
+    c.wheel_brake_full = clampf(c.wheel_brake_full, 0.0f, 10.0f, 0.55f);
+    if (c.wheel_brake_full < c.wheel_brake_onset + 0.01f) {
+        c.wheel_brake_full = c.wheel_brake_onset + 0.01f;
+    }
+    c.wheel_lateral_onset = clampf(c.wheel_lateral_onset, 0.0f, 10.0f, 0.25f);
+    c.wheel_lateral_full = clampf(c.wheel_lateral_full, 0.0f, 10.0f, 0.75f);
+    if (c.wheel_lateral_full < c.wheel_lateral_onset + 0.01f) {
+        c.wheel_lateral_full = c.wheel_lateral_onset + 0.01f;
+    }
+    c.wheel_rt_attack_s = clampf(c.wheel_rt_attack_s, 0.001f, 5.0f, 0.16f);
+    c.wheel_rt_release_s = clampf(c.wheel_rt_release_s, 0.001f, 5.0f, 0.26f);
+    c.wheel_lt_attack_s = clampf(c.wheel_lt_attack_s, 0.001f, 5.0f, 0.06f);
+    c.wheel_lt_release_s = clampf(c.wheel_lt_release_s, 0.001f, 5.0f, 0.12f);
+
+    c.output_hz = clampi(c.output_hz, 20, 240);
+    c.log_hz = clampi(c.log_hz, 0, 60);
+
+    if (c.slip_source != "wheel" && c.slip_source != "body") c.slip_source = "wheel";
 }
 
 std::string getstr(const std::wstring& path, const wchar_t* section, const wchar_t* key, const char* def) {
@@ -48,7 +123,7 @@ void write_defaults(const std::wstring& path) {
     std::ofstream f(std::filesystem::path(path), std::ios::out | std::ios::trunc);
     if (!f) return;
     f << "; ImpulseTriggersVI - Xbox impulse trigger haptics for GTA VI / larp\n"
-         "; Most values reload automatically when the file changes; output_hz needs a restart.\n"
+         "; All values reload automatically when the file changes.\n"
          "[general]\n"
          "enabled=1\n"
          "test_mode=0\n"
@@ -78,6 +153,8 @@ void write_defaults(const std::wstring& path) {
          "landing_gain=0.55\n"
          "motor_floor=0.08\n"
          "max_trigger=1.0\n"
+         "trigger_to_grip_gain=0.0\n"
+         "grip_to_trigger_gain=0.0\n"
          "\n"
          "[wheel]\n"
          "slip_source=wheel\n"
@@ -130,6 +207,8 @@ Config load(const std::wstring& path) {
     c.landing_gain = getf(path, L"shared", L"landing_gain", c.landing_gain);
     c.motor_floor = getf(path, L"shared", L"motor_floor", c.motor_floor);
     c.max_trigger = getf(path, L"shared", L"max_trigger", c.max_trigger);
+    c.trigger_to_grip_gain = getf(path, L"shared", L"trigger_to_grip_gain", c.trigger_to_grip_gain);
+    c.grip_to_trigger_gain = getf(path, L"shared", L"grip_to_trigger_gain", c.grip_to_trigger_gain);
 
     c.slip_source = getstr(path, L"wheel", L"slip_source", c.slip_source.c_str());
     c.wheel_drive_gain = getf(path, L"wheel", L"drive_gain", c.wheel_drive_gain);
@@ -149,6 +228,7 @@ Config load(const std::wstring& path) {
     c.mix_mode = get_mix_mode(path);
     c.output_hz = geti(path, L"output", L"output_hz", c.output_hz);
     c.log_hz = geti(path, L"output", L"log_hz", c.log_hz);
+    sanitize(c);
     return c;
 }
 } // namespace it_config

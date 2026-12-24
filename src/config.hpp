@@ -40,6 +40,10 @@ struct Config {
     float motor_floor = 0.08f;
     float max_trigger = 1.0f;
 
+    // Trigger/grip coupling (0 = independent)
+    float trigger_to_grip_gain = 0.0f;
+    float grip_to_trigger_gain = 0.0f;
+
     // Wheel-slip source (slip_source = "body" | "wheel")
     std::string slip_source = "wheel";
     float wheel_drive_gain = 0.55f;

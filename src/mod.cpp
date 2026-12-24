@@ -34,6 +34,8 @@ HMODULE g_module = nullptr;
 std::atomic<bool> g_stopping{false};
 std::atomic<float> g_motor_lt{0.0f};
 std::atomic<float> g_motor_rt{0.0f};
+std::atomic<float> g_input_lt{0.0f};
+std::atomic<float> g_input_rt{0.0f};
 std::atomic<bool> g_game_paused{false};
 std::mutex g_config_mutex;
 it_config::Config g_config;
@@ -90,6 +92,8 @@ std::wstring module_directory() {
 }
 
 void on_script_tick() {
+    g_input_lt.store(0.0f, std::memory_order_relaxed);
+    g_input_rt.store(0.0f, std::memory_order_relaxed);
     const auto cfg = config_snapshot();
     if (!cfg.enabled) {
         g_motor_lt.store(0.0f);
@@ -134,6 +138,8 @@ void on_script_tick() {
         if (it_xinput::read(lt, rt, slot)) {
             sample.brake = static_cast<float>(lt) / 255.0f;
             sample.throttle = static_cast<float>(rt) / 255.0f;
+            g_input_lt.store(sample.brake, std::memory_order_relaxed);
+            g_input_rt.store(sample.throttle, std::memory_order_relaxed);
         }
     }
 
@@ -296,8 +302,6 @@ void wheel_loop() {
 
 void output_loop() {
     const auto startup_cfg = config_snapshot();
-    const int hz = startup_cfg.output_hz > 0 ? startup_cfg.output_hz : 80;
-    const auto period = std::chrono::milliseconds(1000 / hz);
     auto last_acquire = std::chrono::steady_clock::time_point{};
     std::uint64_t last_test_log = 0;
     std::string detail;
@@ -306,6 +310,8 @@ void output_loop() {
 
     while (!g_stopping.load()) {
         const auto cfg = config_snapshot();
+        const int hz = cfg.output_hz > 0 ? cfg.output_hz : 80;
+        const auto period = std::chrono::milliseconds(1000 / hz);
         if (cfg.mix_mode != last_mode) {
             last_mode = cfg.mix_mode;
             it_log::write(std::string("mix_mode: ") + mix_mode_name(cfg.mix_mode));
@@ -396,6 +402,29 @@ void output_loop() {
                     high = grip.high;
                     lt = std::max(g_motor_lt.load(), game_trig.lt);
                     rt = std::max(g_motor_rt.load(), game_trig.rt);
+
+                    // Optional coupling between the two motor pairs. The
+                    // grip level is sampled before trigger-to-grip adds, so
+                    // the two gains cannot feed each other in one frame.
+                    {
+                        const float grip_level = std::max(low, high);
+                        const float t2g = std::clamp(cfg.trigger_to_grip_gain, 0.0f, 1.0f);
+                        if (t2g > 0.0f) {
+                            const float add = t2g * std::max(lt, rt);
+                            low = std::max(low, add);
+                            high = std::max(high, add);
+                        }
+                        const float g2t = std::clamp(cfg.grip_to_trigger_gain, 0.0f, 1.0f);
+                        if (g2t > 0.0f && grip_level > 0.0f) {
+                            const float add = g2t * grip_level;
+                            if (g_input_lt.load(std::memory_order_relaxed) > 0.05f) {
+                                lt = std::max(lt, add);
+                            }
+                            if (g_input_rt.load(std::memory_order_relaxed) > 0.05f) {
+                                rt = std::max(rt, add);
+                            }
+                        }
+                    }
                     break;
             }
         }
@@ -491,12 +520,14 @@ void mod_thread() {
         }
 
         if (native_ready && gameinput_ready && sdl_installed) break;
+        reload_config_if_changed();
         std::this_thread::sleep_for(std::chrono::seconds(2));
     }
 
     if (!native_ready || !gameinput_ready || !sdl_installed) {
         it_log::write("mod stays passive (native/gameinput/SDL not all ready); native rumble is untouched");
         while (!g_stopping.load()) {
+            reload_config_if_changed();
             std::this_thread::sleep_for(std::chrono::milliseconds(500));
         }
         return;

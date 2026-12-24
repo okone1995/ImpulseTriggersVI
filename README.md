@@ -84,8 +84,8 @@ The mod only takes over when all three are ready; otherwise it stays passive and
 
 ## 配置 / Configuration
 
-`ImpulseTriggersVI.ini`：保存后约 1 秒内自动热重载（`output_hz` 除外，需重启游戏）。  
-`ImpulseTriggersVI.ini`: changes hot-reload within about a second (`output_hz` excepted; restart the game for that one).
+`ImpulseTriggersVI.ini`：保存后约 1 秒内自动热重载（包括 `output_hz`）。  
+`ImpulseTriggersVI.ini`: changes hot-reload within about a second, including `output_hz`.
 
 默认 `slip_source=wheel`：使用真实车轮滑移；若车轮内存读取失败/构建不匹配，自动回退到 `body` 车身速度算法。  
 Default `slip_source=wheel`: use real wheel slip; if the wheel memory read fails or the build does not match, it falls back to the `body` vehicle-speed algorithm automatically.
@@ -120,6 +120,8 @@ impact_gain=0.60
 landing_gain=0.55
 motor_floor=0.08
 max_trigger=1.0
+trigger_to_grip_gain=0.0
+grip_to_trigger_gain=0.0
 
 [wheel]
 slip_source=wheel
@@ -142,6 +144,14 @@ mix_mode=overlay
 output_hz=80
 log_hz=1
 ```
+
+### 握把/扳机耦合 / Trigger-grip coupling
+
+`[shared]` 下的两个增益默认 `0.0`，只影响 `mix_mode=overlay`，支持热重载：  
+Both gains under `[shared]` default to `0.0`, apply only in `mix_mode=overlay`, and hot-reload:
+
+- `trigger_to_grip_gain`：`max(lt, rt) * gain` 取 max 加到左右握把，不叠加 / adds `max(lt, rt) * gain` to both grips via max
+- `grip_to_trigger_gain`：握把当前档位 `max(low, high) * gain` 加到对应扳机，但仅在该扳机输入 > 0.05 时生效 / adds grip level to a trigger only when that trigger input is above 0.05
 
 ### 输出混合模式 / Output mix mode
 
@@ -260,8 +270,8 @@ build_mod.bat
   Supports **1.0.2.1** only. The mod identifies this build by its PE timestamp and native-handler table signatures. On another build those addresses/signatures change, the scanner cannot find the supported image, and the mod stays passive (no hooks, no rumble writes; native rumble remains untouched). It does not crash. Supporting a new build requires updating the native invoker and re-testing.
 - 车轮内存读取强绑定 1.0.2.1 的 RVA/签名和 component 布局；校验失败时自动回退 `body` 车身速度算法，不会崩溃。  
   Wheel memory reads are tied to the 1.0.2.1 RVAs/signatures and component layout; on validation failure the mod falls back to the `body` vehicle-speed algorithm instead of crashing.
-- 配置大部分支持热重载；`output_hz` 需要重启游戏。  
-  Most configuration values hot-reload; `output_hz` requires a game restart.
+- 配置支持热重载（含 `output_hz`）。  
+  Configuration values hot-reload, including `output_hz`.
 - 目前没有游戏内 HUD；调试看 `ImpulseTriggersVI.log`。  
   No in-game HUD yet; use `ImpulseTriggersVI.log`.
 
