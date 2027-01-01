@@ -29,10 +29,10 @@ CNF 测试构建 / Tested CNF build: **cnf-ee424ca0e9**
 | 启动器 / Launcher | 加载方式 / How it loads |
 |---|---|
 | larp / DelusionFix、Darner、Tequila、Vodka、Vodka Continued | 直接放进 `mods\` / plain DLL in `mods\` |
-| CNF `cnf-ee424ca0e9` | `mods\ImpulseTriggersVI.dll` + `bin\xinput1_4.dll` 代理 / loader proxy |
+| CNF `cnf-ee424ca0e9` | `mods\*.dll`（ImpulseTriggersVI、WorldSmith 等）+ `bin\xinput1_4.dll` 代理 / loader proxy |
 
-CNF 与 Protagonist Swap Mod（PSM，占用 `winmm.dll`）可以同时使用。  
-The CNF loader coexists with Protagonist Swap Mod (PSM, which uses `winmm.dll`).
+CNF 与 Protagonist Swap Mod（PSM，占用 `winmm.dll`）可以同时使用；CNF 代理会加载 `mods\` 下的所有 DLL，WorldSmith 也可以放在同一目录。  
+The CNF loader coexists with Protagonist Swap Mod (PSM, which uses `winmm.dll`); it loads every DLL in `mods\`, so WorldSmith can sit beside the trigger mod.
 
 ---
 
@@ -65,6 +65,7 @@ The CNF loader coexists with Protagonist Swap Mod (PSM, which uses `winmm.dll`).
 - Xbox One 手柄 + 官方 Xbox 无线适配器（无线）/ Xbox One controller + official Xbox Wireless Adapter (wireless)
 - Xbox Series X 手柄 + USB-C（有线）/ Xbox Series X controller + USB-C (wired)
 - larp / DelusionFix v1.7.2-r3，游戏构建 **1.0.2.1**
+- CNF `cnf-ee424ca0e9`：ImpulseTriggersVI + WorldSmith v2026.12.30 + Protagonist Swap Mod alpha 2.3（`winmm.dll`）同时加载
 - 与 Protagonist Swap Mod、WorldSmith 同时加载，未出现崩溃或异常，所有功能可正常使用 / loaded together with Protagonist Swap Mod and WorldSmith with no crashes or abnormalities; all features work normally
 
 > 蓝牙模式通常不会把脉冲扳机暴露给 Windows；想要扳机震动，请用 USB 或官方无线适配器。  
@@ -89,22 +90,24 @@ The CNF loader coexists with Protagonist Swap Mod (PSM, which uses `winmm.dll`).
 
 ### CNF（`cnf-ee424ca0e9`）
 
-CNF 没有 `mods` 加载器，所以发布包附带一个 `xinput1_4.dll` 代理加载器。  
-CNF has no mod loader, so the release includes a small `xinput1_4.dll` proxy.
+CNF 没有 `mods` 加载器，所以发布包附带一个 `xinput1_4.dll` 代理加载器；它会加载 `mods\` 下的所有 `.dll`。  
+CNF has no mod loader, so the release includes a small `xinput1_4.dll` proxy; it loads every `.dll` in `mods\`.
 
 1. 在 CNF 目录下新建 `mods\`，把 `ImpulseTriggersVI.dll` 和 `ImpulseTriggersVI.ini` 放进去。  
    Create `mods\` in the CNF folder and copy `ImpulseTriggersVI.dll` and `ImpulseTriggersVI.ini` into it.
-2. 把发布包 `cnf\xinput1_4.dll` 复制到 `<CNF>\bin\`（与 `cnf.exe` 同目录）。  
+2. （可选 / Optional）把 WorldSmith 的 `worldsmith.dll` 也放进 `mods\`（已测试 v2026.12.30）；进游戏后按 **F8** 打开，手柄 **RB + 左方向键**。不要放 WorldSmith 自带的 `winmm.dll`，PSM 已占用该槽。  
+   Put WorldSmith's `worldsmith.dll` in `mods\` too (tested with v2026.12.30); press **F8** in game (controller: **RB + D-pad left**). Do not use WorldSmith's own `winmm.dll`: PSM already owns that slot.
+3. 把发布包 `cnf\xinput1_4.dll` 复制到 `<CNF>\bin\`（与 `cnf.exe` 同目录）。  
    Copy the release's `cnf\xinput1_4.dll` into `<CNF>\bin\` next to `cnf.exe`.
-3. 照常运行 `launch.cmd` 启动 CNF；代理会把 XInput 转发给系统 DLL，同时加载 `mods\ImpulseTriggersVI.dll`。  
-   Start CNF with `launch.cmd` as usual; the proxy forwards XInput to Windows and loads `mods\ImpulseTriggersVI.dll`.
-4. 不要覆盖 `bin\winmm.dll`：PSM（如已安装）使用它；两个代理互不冲突。  
+4. 照常运行 `launch.cmd` 启动 CNF；代理会把 XInput 转发给系统 DLL，同时加载 `mods\` 里的全部 DLL。  
+   Start CNF with `launch.cmd` as usual; the proxy forwards XInput to Windows and loads every DLL in `mods\`.
+5. 不要覆盖 `bin\winmm.dll`：PSM（如已安装）使用它；两个代理互不冲突。  
    Do not overwrite `bin\winmm.dll`: PSM (if installed) uses it; the two proxies do not conflict.
 
-日志 / Logs: `mods\ImpulseTriggersVI.log`、`logs\xinput_proxy.log`
+日志 / Logs: `mods\ImpulseTriggersVI.log`、`logs\xinput_proxy.log`、`%LOCALAPPDATA%\worldsmith\worldsmith.log`
 
-回退 / Rollback: 删除 `<CNF>\bin\xinput1_4.dll` 和 `<CNF>\mods\ImpulseTriggersVI.dll` 即可，PSM 不受影响。  
-Delete `<CNF>\bin\xinput1_4.dll` and `<CNF>\mods\ImpulseTriggersVI.dll`; PSM is unaffected.
+回退 / Rollback: 删除 `<CNF>\bin\xinput1_4.dll` 和 `mods\` 里对应的 DLL 即可（只删 `ImpulseTriggersVI.dll` 可单独关闭扳机震动）；PSM 不受影响。  
+Delete `<CNF>\bin\xinput1_4.dll` and the corresponding DLLs in `mods\` (removing just `ImpulseTriggersVI.dll` disables trigger haptics only); PSM is unaffected.
 
 只有以下三项都就绪，mod 才会接管震动；否则保持被动，不吞原版震动：  
 The mod only takes over when all three are ready; otherwise it stays passive and leaves native rumble untouched:
@@ -258,6 +261,8 @@ output thread @80Hz
   CNF maps the game image as private memory (`MEM_PRIVATE`) rather than `MEM_IMAGE`; the scanner accepts both and still requires a unique match on the 1.0.2.1 PE timestamp.
 - CNF 通过 `XInputSetState` 驱动 Xbox 握把震动（同时也会调用 SDL3）；`xinput1_4.dll` 代理把 `XInputSetState` 交给同一个握把缓存，再由 GameInput 与扳机一起输出。  
   CNF drives Xbox grip rumble through `XInputSetState` (and also uses SDL3); the `xinput1_4.dll` proxy feeds `XInputSetState` into the same grip buffer, and GameInput outputs it together with the triggers.
+- CNF 的 `xinput1_4.dll` 代理会依次加载 `mods\` 下的全部 `.dll`；WorldSmith 与本 mod 各自定位游戏镜像，不需要第二个代理，也不占用 `winmm.dll`。  
+  The CNF `xinput1_4.dll` proxy loads every `.dll` in `mods\`; WorldSmith and this mod locate the game image independently, so no second proxy is needed and the `winmm.dll` slot stays free for PSM.
 
 ---
 

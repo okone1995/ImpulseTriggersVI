@@ -117,19 +117,40 @@ void resolve_real() {
 DWORD WINAPI loader_thread(LPVOID) {
     Sleep(100);
     std::wstring bin = directory_of(module_path(g_self));
-    std::wstring mod_path = bin + L"\\..\\mods\\ImpulseTriggersVI.dll";
-    wchar_t full[1024]{};
-    if (GetFullPathNameW(mod_path.c_str(), 1024, full, nullptr) == 0) {
-        log_line("ERROR: cannot resolve mod path");
+    std::wstring mods_path = bin + L"\\..\\mods";
+    wchar_t mods_dir[1024]{};
+    if (GetFullPathNameW(mods_path.c_str(), 1024, mods_dir, nullptr) == 0) {
+        log_line("ERROR: cannot resolve mods folder");
         return 0;
     }
-    g_mod = LoadLibraryW(full);
-    if (!g_mod) {
-        log_line("ERROR: LoadLibrary failed for %ls (err=%lu)", full, GetLastError());
+    std::wstring pattern = std::wstring(mods_dir) + L"\\*.dll";
+    WIN32_FIND_DATAW fd{};
+    HANDLE find = FindFirstFileW(pattern.c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        log_line("ERROR: no mods folder or no DLLs at %ls (err=%lu)", mods_dir, GetLastError());
         return 0;
     }
-    g_notify = reinterpret_cast<NotifyRumbleFn>(GetProcAddress(g_mod, "ImpulseTriggersVI_XInputRumble"));
-    log_line("ImpulseTriggersVI loaded from %ls (notify=%p)", full, reinterpret_cast<void*>(g_notify));
+    int loaded = 0;
+    int failed = 0;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        std::wstring full = std::wstring(mods_dir) + L"\\" + fd.cFileName;
+        HMODULE module = LoadLibraryW(full.c_str());
+        if (!module) {
+            ++failed;
+            log_line("ERROR: LoadLibrary failed for %ls (err=%lu)", full.c_str(), GetLastError());
+            continue;
+        }
+        ++loaded;
+        log_line("mod loaded: %ls", full.c_str());
+        if (lstrcmpiW(fd.cFileName, L"ImpulseTriggersVI.dll") == 0) {
+            g_mod = module;
+            g_notify = reinterpret_cast<NotifyRumbleFn>(GetProcAddress(g_mod, "ImpulseTriggersVI_XInputRumble"));
+            log_line("ImpulseTriggersVI notify=%p", reinterpret_cast<void*>(g_notify));
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    log_line("mods: %d loaded, %d failed", loaded, failed);
     return 0;
 }
 
