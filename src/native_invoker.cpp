@@ -130,7 +130,11 @@ std::uintptr_t find_game_image() {
         ++queried;
 
         const auto allocation = reinterpret_cast<std::uintptr_t>(region.AllocationBase);
-        if (region.State == MEM_COMMIT && region.Type == MEM_IMAGE &&
+        // CNF maps the game image itself as private memory (MEM_PRIVATE), not
+        // as a loader-mapped image (MEM_IMAGE). Accept both; the timestamp
+        // match below still has to be unique for the process.
+        const bool mapped_image = region.Type == MEM_IMAGE || region.Type == MEM_PRIVATE;
+        if (region.State == MEM_COMMIT && mapped_image &&
             allocation == reinterpret_cast<std::uintptr_t>(region.BaseAddress) &&
             visited.insert(allocation).second && matches_game_image(allocation)) {
             if (found) return 0;

@@ -40,24 +40,68 @@ GetStateFn resolve() {
 }
 } // namespace
 
+int abs_stick(std::int16_t v) {
+    const int n = static_cast<int>(v);
+    return n < 0 ? -n : n;
+}
+
+bool has_activity(const XInputGamepad& pad) {
+    return pad.left_trigger > 0 || pad.right_trigger > 0 || pad.buttons != 0 ||
+           abs_stick(pad.thumb_lx) > 8000 || abs_stick(pad.thumb_ly) > 8000 ||
+           abs_stick(pad.thumb_rx) > 8000 || abs_stick(pad.thumb_ry) > 8000;
+}
+
+int activity_score(const XInputGamepad& pad) {
+    return 2 * (static_cast<int>(pad.left_trigger) + static_cast<int>(pad.right_trigger)) +
+           (pad.buttons ? 64 : 0) +
+           (abs_stick(pad.thumb_lx) + abs_stick(pad.thumb_ly) +
+            abs_stick(pad.thumb_rx) + abs_stick(pad.thumb_ry)) / 1024;
+}
+
 bool read(std::uint8_t& lt, std::uint8_t& rt, std::uint32_t& slot) {
     std::lock_guard lock(g_mutex);
     const auto fn = resolve();
     if (!fn) return false;
 
-    // Prefer the slot that worked last time, then scan the four XInput slots.
-    const std::uint32_t first = g_slot.load();
+    // Several pads can be connected at once (e.g. a 360 pad in slot 0 and the
+    // pad the player is actually using in slot 1). Keep following the pad
+    // that showed activity instead of blindly reading the first valid slot.
+    XInputState states[4]{};
+    bool valid[4]{};
     for (std::uint32_t i = 0; i < 4; ++i) {
-        const std::uint32_t candidate = (first + i) % 4;
-        XInputState state{};
-        if (fn(candidate, &state) == 0) {
-            g_slot.store(candidate);
-            lt = state.gamepad.left_trigger;
-            rt = state.gamepad.right_trigger;
-            slot = candidate;
-            return true;
+        valid[i] = fn(i, &states[i]) == 0;
+    }
+
+    const std::uint32_t last = g_slot.load();
+    std::uint32_t chosen = 4;
+    if (valid[last] && has_activity(states[last].gamepad)) {
+        chosen = last;
+    } else {
+        int best_score = 0;
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            if (!valid[i] || !has_activity(states[i].gamepad)) continue;
+            const int score = activity_score(states[i].gamepad);
+            if (chosen == 4 || score > best_score) {
+                chosen = i;
+                best_score = score;
+            }
+        }
+        if (chosen == 4 && valid[last]) chosen = last;
+        if (chosen == 4) {
+            for (std::uint32_t i = 0; i < 4; ++i) {
+                if (valid[i]) {
+                    chosen = i;
+                    break;
+                }
+            }
         }
     }
-    return false;
+
+    if (chosen == 4) return false;
+    g_slot.store(chosen);
+    lt = states[chosen].gamepad.left_trigger;
+    rt = states[chosen].gamepad.right_trigger;
+    slot = chosen;
+    return true;
 }
 } // namespace it_xinput

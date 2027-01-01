@@ -1,7 +1,7 @@
 # ImpulseTriggersVI
 
-**Xbox impulse-trigger haptics for GTA VI on larp / DelusionFix**  
-**给 GTA VI（larp / DelusionFix）补上 Xbox 脉冲扳机震动**
+**Xbox impulse-trigger haptics for GTA VI on larp / DelusionFix, Darner, Tequila, Vodka and CNF**  
+**给 GTA VI（larp / DelusionFix、Darner、Tequila、Vodka、CNF）补上 Xbox 脉冲扳机震动**
 
 ---
 
@@ -18,6 +18,21 @@ R\* 在 Xbox Series X|S 上发售 GTA VI，却没有适配手柄的脉冲扳机�
 Rockstar shipped GTA VI on Xbox Series X|S without impulse-trigger support. Xbox controllers have had independent left/right trigger motors since the 2013 Xbox One. A multi-billion-dollar release that ignores hardware Xbox controllers have supported for a decade is not giving Xbox players parity — it is leaving a core part of the controller unused.
 
 This mod does not replace the game's vibration. It keeps the original grip rumble and adds the missing brake/ABS, traction, drift, shift and impact feedback on the triggers.
+
+---
+
+## 支持情况 / Compatibility
+
+测试游戏版本 / Tested game build: **1.0.2.1**  
+CNF 测试构建 / Tested CNF build: **cnf-ee424ca0e9**
+
+| 启动器 / Launcher | 加载方式 / How it loads |
+|---|---|
+| larp / DelusionFix、Darner、Tequila、Vodka、Vodka Continued | 直接放进 `mods\` / plain DLL in `mods\` |
+| CNF `cnf-ee424ca0e9` | `mods\ImpulseTriggersVI.dll` + `bin\xinput1_4.dll` 代理 / loader proxy |
+
+CNF 与 Protagonist Swap Mod（PSM，占用 `winmm.dll`）可以同时使用。  
+The CNF loader coexists with Protagonist Swap Mod (PSM, which uses `winmm.dll`).
 
 ---
 
@@ -59,8 +74,10 @@ This mod does not replace the game's vibration. It keeps the original grip rumbl
 
 ## 安装 / Installation
 
-1. 把 `ImpulseTriggersVI.dll` 放进 larp 包的 `mods\` 目录。  
-   Copy `ImpulseTriggersVI.dll` into the larp package's `mods\` folder.
+### larp / DelusionFix、Darner、Tequila、Vodka / Vodka Continued
+
+1. 把 `ImpulseTriggersVI.dll` 放进启动器的 `mods\` 目录。  
+   Copy `ImpulseTriggersVI.dll` into the launcher's `mods\` folder.
 2. 启动游戏。首次启动会自动生成 `ImpulseTriggersVI.ini`。  
    Launch the game. `ImpulseTriggersVI.ini` is created on first run.
 3. 确保 `GameInputSvc` 服务正在运行。  
@@ -69,6 +86,25 @@ This mod does not replace the game's vibration. It keeps the original grip rumbl
    Prefer USB or the official Xbox Wireless Adapter.
 
 日志 / Log: `mods\ImpulseTriggersVI.log`
+
+### CNF（`cnf-ee424ca0e9`）
+
+CNF 没有 `mods` 加载器，所以发布包附带一个 `xinput1_4.dll` 代理加载器。  
+CNF has no mod loader, so the release includes a small `xinput1_4.dll` proxy.
+
+1. 在 CNF 目录下新建 `mods\`，把 `ImpulseTriggersVI.dll` 和 `ImpulseTriggersVI.ini` 放进去。  
+   Create `mods\` in the CNF folder and copy `ImpulseTriggersVI.dll` and `ImpulseTriggersVI.ini` into it.
+2. 把发布包 `cnf\xinput1_4.dll` 复制到 `<CNF>\bin\`（与 `cnf.exe` 同目录）。  
+   Copy the release's `cnf\xinput1_4.dll` into `<CNF>\bin\` next to `cnf.exe`.
+3. 照常运行 `launch.cmd` 启动 CNF；代理会把 XInput 转发给系统 DLL，同时加载 `mods\ImpulseTriggersVI.dll`。  
+   Start CNF with `launch.cmd` as usual; the proxy forwards XInput to Windows and loads `mods\ImpulseTriggersVI.dll`.
+4. 不要覆盖 `bin\winmm.dll`：PSM（如已安装）使用它；两个代理互不冲突。  
+   Do not overwrite `bin\winmm.dll`: PSM (if installed) uses it; the two proxies do not conflict.
+
+日志 / Logs: `mods\ImpulseTriggersVI.log`、`logs\xinput_proxy.log`
+
+回退 / Rollback: 删除 `<CNF>\bin\xinput1_4.dll` 和 `<CNF>\mods\ImpulseTriggersVI.dll` 即可，PSM 不受影响。  
+Delete `<CNF>\bin\xinput1_4.dll` and `<CNF>\mods\ImpulseTriggersVI.dll`; PSM is unaffected.
 
 只有以下三项都就绪，mod 才会接管震动；否则保持被动，不吞原版震动：  
 The mod only takes over when all three are ready; otherwise it stays passive and leaves native rumble untouched:
@@ -218,6 +254,10 @@ output thread @80Hz
   If GameInput is unavailable, the `SDL_RumbleGamepad` hook calls the original function; native rumble is unaffected.
 - 车辆油门/刹车读取的是**手柄物理 LT/RT**；纯键盘驾驶暂时不会触发扳机震动。  
   Vehicle throttle/brake reads the physical controller LT/RT; keyboard-only driving does not trigger haptics yet.
+- CNF 把游戏镜像以私有内存（`MEM_PRIVATE`）映射，而不是 `MEM_IMAGE`；扫描器同时接受两种映射，仍以唯一的 PE 时间戳 `0x6AF783D4` 识别 1.0.2.1。  
+  CNF maps the game image as private memory (`MEM_PRIVATE`) rather than `MEM_IMAGE`; the scanner accepts both and still requires a unique match on the 1.0.2.1 PE timestamp.
+- CNF 通过 `XInputSetState` 驱动 Xbox 握把震动（同时也会调用 SDL3）；`xinput1_4.dll` 代理把 `XInputSetState` 交给同一个握把缓存，再由 GameInput 与扳机一起输出。  
+  CNF drives Xbox grip rumble through `XInputSetState` (and also uses SDL3); the `xinput1_4.dll` proxy feeds `XInputSetState` into the same grip buffer, and GameInput outputs it together with the triggers.
 
 ---
 
@@ -231,6 +271,15 @@ build_mod.bat
 ```
 
 产物 / Output: `ImpulseTriggersVI.dll`
+
+CNF 代理加载器 / CNF loader proxy:
+
+```bat
+cd cnf
+build_loader.bat
+```
+
+产物 / Output: `cnf\xinput1_4.dll`
 
 第三方依赖 / Third-party:
 
@@ -268,6 +317,8 @@ build_mod.bat
 
 - 仅支持 **1.0.2.1**。mod 通过 PE 时间戳和 native handler 表签名识别这个构建；换版本后地址/签名会变，扫描找不到匹配镜像，mod 会自动保持被动（不 Hook、不写震动，原版震动正常），不会导致崩溃。支持新版本需要更新 native invoker 并重新测试。  
   Supports **1.0.2.1** only. The mod identifies this build by its PE timestamp and native-handler table signatures. On another build those addresses/signatures change, the scanner cannot find the supported image, and the mod stays passive (no hooks, no rumble writes; native rumble remains untouched). It does not crash. Supporting a new build requires updating the native invoker and re-testing.
+- CNF 支持按 **`cnf-ee424ca0e9`** 的加载方式与 XInput 导入序数适配；CNF 更新后若 `cnf.exe` 的导入或 SDL3 行为改变，需要重新验证代理。  
+  CNF support targets **`cnf-ee424ca0e9`** and its XInput import ordinals; a newer CNF build that changes those imports or SDL3 behavior needs re-verification.
 - 车轮内存读取强绑定 1.0.2.1 的 RVA/签名和 component 布局；校验失败时自动回退 `body` 车身速度算法，不会崩溃。  
   Wheel memory reads are tied to the 1.0.2.1 RVAs/signatures and component layout; on validation failure the mod falls back to the `body` vehicle-speed algorithm instead of crashing.
 - 配置支持热重载（含 `output_hz`）。  

@@ -552,6 +552,15 @@ void mod_thread() {
 }
 } // namespace
 
+// Used by the CNF xinput1_4.dll loader proxy: CNF drives Xbox pad rumble
+// through XInputSetState instead of SDL_RumbleGamepad. Capture it with the
+// same grip buffer the SDL hook uses; returning 1 tells the proxy to suppress
+// the original XInput write so GameInput owns all four motors.
+extern "C" __declspec(dllexport) int ImpulseTriggersVI_XInputRumble(
+    unsigned short low, unsigned short high, unsigned int duration) {
+    return it_sdl::capture_rumble(low, high, duration) ? 1 : 0;
+}
+
 BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         g_module = module;

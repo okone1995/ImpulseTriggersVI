@@ -35,10 +35,8 @@ float scale(std::uint16_t v) {
     return static_cast<float>(v) / 65535.0f;
 }
 
-bool __cdecl rumble_hook(void* gamepad, std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
-    if (g_passthrough.load(std::memory_order_relaxed) || !it_gameinput::ready()) {
-        return g_original_rumble ? g_original_rumble(gamepad, low, high, duration) : false;
-    }
+bool capture_impl(std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
+    if (g_passthrough.load(std::memory_order_relaxed) || !it_gameinput::ready()) return false;
     g_low.store(low, std::memory_order_relaxed);
     g_high.store(high, std::memory_order_relaxed);
     g_last_low.store(low, std::memory_order_relaxed);
@@ -49,6 +47,13 @@ bool __cdecl rumble_hook(void* gamepad, std::uint16_t low, std::uint16_t high, s
     } else {
         g_until.store(duration ? GetTickCount64() + duration : (std::numeric_limits<std::uint64_t>::max)(),
                       std::memory_order_relaxed);
+    }
+    return true;
+}
+
+bool __cdecl rumble_hook(void* gamepad, std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
+    if (!capture_impl(low, high, duration)) {
+        return g_original_rumble ? g_original_rumble(gamepad, low, high, duration) : false;
     }
     return true;
 }
@@ -138,6 +143,10 @@ void uninstall() {
 
 bool hooked() {
     return g_hooked.load();
+}
+
+bool capture_rumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration) {
+    return capture_impl(low, high, duration);
 }
 
 void set_passthrough(bool enabled) {

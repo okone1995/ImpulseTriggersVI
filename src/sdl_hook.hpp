@@ -25,6 +25,7 @@ bool install(std::string& detail);
 void uninstall();
 bool hooked();
 void set_passthrough(bool enabled);
+bool capture_rumble(std::uint16_t low, std::uint16_t high, std::uint32_t duration);
 Grip grip();
 Triggers game_triggers();
 Stats stats();
